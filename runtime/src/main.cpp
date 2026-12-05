@@ -8147,6 +8147,22 @@ static void apply_replay_p1_to_sio(void) {
 /* TCP port-2 injection (set_input/press "port":2): a digital pad plugged
  * into port 2 for as long as a test drives it, so headless runs can reach and
  * play two-player modes. Applied after the normal sampling so it wins. */
+/* --input-script seats 3+ ("3:CROSS"): drive logical pads 2..PSX_MAX_PLAYERS-1
+ * (multitap seats once the tap is armed). Capture runs only; seats the script
+ * never names keep their live state. */
+static void apply_capture_extra_seats(void) {
+    if (!psx_capture_requested()) return;
+    for (int s = 2; s < PSX_MAX_PLAYERS; ++s) {
+        const int w = psx_capture_input_seat(s);
+        if (w < 0) continue;
+        if (!sio_get_pad_connected(s)) {
+            sio_set_pad_connected(s, 1);
+            sio_set_pad_analog(s, 0, 0x80, 0x80, 0x80, 0x80);
+        }
+        sio_set_pad_state_slot(s, (uint16_t)w);
+    }
+}
+
 static void apply_input_override_port2(int override_word) {
     static int s_was_driven;
     if (replay_session_owns_p1()) return;
@@ -10695,6 +10711,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             else
                 sample_pad_into_sio(override);
             apply_input_override_port2(override_p2);
+            apply_capture_extra_seats();
             env_pad_hold_apply();
         }
         if (!psx_selfcheck_input_locked()) replay_record_sampled_input();
@@ -11053,6 +11070,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             }
             sample_pad_into_sio(override);
             apply_input_override_port2(override_p2);
+            apply_capture_extra_seats();
             env_pad_hold_apply();
             latency_ring_restamp_input();
         }

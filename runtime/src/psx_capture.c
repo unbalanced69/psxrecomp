@@ -42,9 +42,12 @@ static FILE    *s_wav;
 static uint64_t s_wav_frames;
 static int      s_wav_started, s_wav_stopped;
 
-static InputEv *s_ev[2];
-static size_t   s_ev_n[2], s_ev_cap[2], s_ev_pos[2];
-static uint16_t s_hold[2] = { 0xFFFFu, 0xFFFFu };
+/* Script seats: 1..PSX_CAPTURE_SEATS ("N:" prefix), seat 1 when omitted. */
+#define PSX_CAPTURE_SEATS 8
+static InputEv *s_ev[PSX_CAPTURE_SEATS];
+static size_t   s_ev_n[PSX_CAPTURE_SEATS], s_ev_cap[PSX_CAPTURE_SEATS], s_ev_pos[PSX_CAPTURE_SEATS];
+static uint16_t s_hold[PSX_CAPTURE_SEATS] = { 0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu,
+                                              0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu };
 static int      s_have_script;
 
 /* ---- options -------------------------------------------------------- */
@@ -148,7 +151,11 @@ static int load_script(const char *path)
         while (*s && isspace((unsigned char)*s)) s++;
         if (isdigit((unsigned char)*s) && s[1] == ':') {
             player = *s - '1';
-            if (player < 0 || player > 1) player = 0;
+            if (player < 0 || player >= PSX_CAPTURE_SEATS) {
+                fprintf(stderr, "psxrecomp capture: %s:%d: seat must be 1..%d\n",
+                        path, lineno, PSX_CAPTURE_SEATS);
+                fclose(f); return 0;
+            }
             s += 2;
         }
         while (*s) {
@@ -181,7 +188,7 @@ int psx_capture_input(int *p1, int *p2)
 {
     int p;
     if (!s_have_script) return 0;
-    for (p = 0; p < 2; p++) {
+    for (p = 0; p < PSX_CAPTURE_SEATS; p++) {
         while (s_ev_pos[p] < s_ev_n[p] && s_ev[p][s_ev_pos[p]].frame <= s_cur) {
             s_hold[p] = s_ev[p][s_ev_pos[p]].word;
             s_ev_pos[p]++;
@@ -190,6 +197,13 @@ int psx_capture_input(int *p1, int *p2)
     if (p1) *p1 = s_hold[0];
     if (p2) *p2 = s_ev_n[1] ? (int)s_hold[1] : -1;
     return 1;
+}
+
+int psx_capture_input_seat(int seat)
+{
+    if (!s_have_script || seat < 0 || seat >= PSX_CAPTURE_SEATS || !s_ev_n[seat])
+        return -1;
+    return (int)s_hold[seat];   /* advanced by psx_capture_input() this frame */
 }
 
 /* ---- files ---------------------------------------------------------- */

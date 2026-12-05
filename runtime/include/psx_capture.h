@@ -58,6 +58,11 @@ void psx_capture_audio(const int16_t *stereo, uint32_t frames);
 /* Scripted input for the frame being presented. Returns 1 when an input
  * script is loaded; *p1 / *p2 then hold active-low pad words (0xFFFF idle). */
 int psx_capture_input(int *p1, int *p2);
+/* Seat 0-based (script "N:" prefix N = seat + 1, up to 8): its active-low pad
+ * word for this frame, or -1 when the script never drives that seat. Valid
+ * after psx_capture_input() has run for the frame. Seats 3+ reach a pad only
+ * when the build has them (PSX_MAX_PLAYERS) and, offline, a multitap. */
+int psx_capture_input_seat(int seat);
 
 /* --load-state FILE, or NULL. */
 const char *psx_capture_load_state_path(void);
