@@ -38,7 +38,16 @@ typedef struct {
                                2D-only-scene classifier's world signal) */
     uint8_t  bd_veto;       /* finite 2D backdrop stops short of the reveal
                                (ws_backdrop_extent.h): scene forced 4:3 */
+    /* 24-bit (FMV) presentation masking, so a black FMV frame can be told
+     * apart from black VRAM. PRES_D24_* bits, and the source rows the
+     * per-row movie record presented black this frame. */
+    uint8_t  d24_flags;
+    uint16_t d24_rows_blanked;
 } PresRingEntry;
+
+#define PRES_D24_STAGED     0x01u /* frame went through depth24 staging */
+#define PRES_D24_CUTOVER    0x02u /* movie-cutover full-frame blank applied */
+#define PRES_D24_STREAMING  0x04u /* row record active (MDEC recently active) */
 
 uint64_t present_ring_total(void);
 int      present_ring_get(uint64_t seq, PresRingEntry* out);
