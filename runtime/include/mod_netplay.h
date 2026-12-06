@@ -78,6 +78,12 @@ const PSXModNetplayProfile *psx_mod_netplay_profile(void);
 int psx_mod_netplay_content_feature(const char *package_id, const char *feature_id);
 const char *psx_mod_netplay_version(const char *vanilla_version);
 int psx_mod_netplay_rollback_supported(void);
+/* Title preference for the mode a new launcher room starts in: 1 = rollback,
+ * 0 = delay-sync, -1 (default) = the launcher's historical rollback default.
+ * Players can still change it in the room; rollback_supported still clamps.
+ * Call from a PSX_MOD_CONSTRUCTOR, before the launcher opens. */
+void psx_mod_netplay_set_default_rollback(int preferred);
+int psx_mod_netplay_default_rollback(void);
 int psx_mod_netplay_savestates_supported(void);
 void psx_mod_netplay_set_active(int active);
 int psx_mod_netplay_is_active(void);

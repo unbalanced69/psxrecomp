@@ -15979,6 +15979,11 @@ namespace {
         }
         return g_lnch_rollback;
     }
+    /* Title preference for a new room (psx_mod_netplay_set_default_rollback);
+     * -1 leaves the launcher's rollback default. */
+    int ae_np_create_default_rollback(void*, int) {
+        return psx_mod_netplay_default_rollback();
+    }
     int ae_np_rollback_set(void*, int enable) {
         g_lnch_rollback = enable && psx_mod_netplay_rollback_supported();
         ae_np_push_match_caps(nullptr);
@@ -16260,6 +16265,10 @@ namespace {
                     continue;
                 }
                 if (!ae_np_lan_join_identity_ok(bios_tail, from)) continue;
+                /* A seated guest repeats JOIN every 400 ms as its keepalive:
+                 * only a new seat is news for the chat. */
+                const bool newly_seated =
+                    ae_np_lan_find_slot_by_id(st, player_id) < 0;
                 const int slot = ae_np_lan_seat_guest(st, player_id, name);
                 if (slot < 0) {
                     ae_np_lan_udp_sendto(from, "MOTK1 ERR\nfull\n");
@@ -16286,7 +16295,8 @@ namespace {
                 if (!ae_np_write_lan_state(st)) continue;
                 ae_np_lan_set_peer_slot(slot, from);
                 ae_np_lan_send_update_to_peers(st);
-                ae_np_lan_chat_announce(st.slot_name[slot].c_str(), "has joined.");
+                if (newly_seated)
+                    ae_np_lan_chat_announce(st.slot_name[slot].c_str(), "has joined.");
                 continue;
             }
 
@@ -16315,6 +16325,10 @@ namespace {
                 std::snprintf(synth_id, sizeof(synth_id), "motk1-%08x-%04x",
                               (unsigned)ntohl(from.sin_addr.s_addr),
                               (unsigned)ntohs(from.sin_port));
+                /* A seated guest repeats JOIN every 400 ms as its keepalive:
+                 * only a new seat is news for the chat. */
+                const bool newly_seated =
+                    ae_np_lan_find_slot_by_id(st, synth_id) < 0;
                 const int slot = ae_np_lan_seat_guest(st, synth_id, name);
                 if (slot < 0) {
                     ae_np_lan_udp_sendto(from, "MOTK1 ERR\nfull\n");
@@ -16327,7 +16341,8 @@ namespace {
                 if (!ae_np_write_lan_state(st)) continue;
                 ae_np_lan_set_peer_slot(slot, from);
                 ae_np_lan_send_update_to_peers(st);
-                ae_np_lan_chat_announce(st.slot_name[slot].c_str(), "has joined.");
+                if (newly_seated)
+                    ae_np_lan_chat_announce(st.slot_name[slot].c_str(), "has joined.");
                 continue;
             }
 
@@ -18415,6 +18430,18 @@ namespace {
             game_players_n >= 2 && game_players_n <= PSX_MAX_PLAYERS;
         gi->netplay_supported = g_lnch_netplay_available ? 1 : 0;
         /* Append-only members past the positional initializer. */
+        g_lnch_netplay_callbacks.create_default_rollback = ae_np_create_default_rollback;
+        {
+            /* Seed the engine-side mode once, so a room created or rejoined
+             * without opening Settings starts in the title's mode too. Later
+             * fills (rematch) keep whatever the players chose. */
+            static bool s_default_mode_seeded = false;
+            if (!s_default_mode_seeded) {
+                s_default_mode_seeded = true;
+                const int pref = psx_mod_netplay_default_rollback();
+                if (pref >= 0) g_lnch_rollback = pref;
+            }
+        }
 #if defined(RECOMP_LAUNCHER_HAS_NETPLAY_HANDOFF)
         g_lnch_netplay_callbacks.ingest_launch = ae_np_ingest_launch;
 #endif

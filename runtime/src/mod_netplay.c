@@ -74,6 +74,14 @@ int psx_mod_netplay_content_feature(const char *package_id, const char *feature_
 int psx_mod_netplay_rollback_supported(void) {
     return !title_profile || title_profile->rollback_supported != 0;
 }
+static int default_rollback = -1;
+void psx_mod_netplay_set_default_rollback(int preferred) {
+    default_rollback = preferred < 0 ? -1 : (preferred != 0);
+}
+int psx_mod_netplay_default_rollback(void) {
+    if (default_rollback > 0 && !psx_mod_netplay_rollback_supported()) return 0;
+    return default_rollback;
+}
 int psx_mod_netplay_savestates_supported(void) {
     return !profile_active || !title_profile || title_profile->savestates_supported != 0;
 }
