@@ -2744,6 +2744,10 @@ function(psxrecomp_add_runtime_target target)
 
     if(MINGW)
         target_link_options(${target} PRIVATE -Wl,--stack,67108864)
+        # Reproducible image: no link time in the PE header or debug directory.
+        # Netplay admits only peers whose executables hash the same, so two
+        # builds of one commit with one toolchain must come out byte-identical.
+        target_link_options(${target} PRIVATE -Wl,--no-insert-timestamp)
         # No console window in Release MinGW builds.
         target_link_options(${target} PRIVATE $<$<CONFIG:Release>:-mwindows>)
         if(PSX_STATIC_RUNTIME)
@@ -2762,6 +2766,8 @@ function(psxrecomp_add_runtime_target target)
         set_property(SOURCE ${PSXRECOMP_ROOT}/runtime/src/audio_trace.c
             APPEND PROPERTY COMPILE_OPTIONS /experimental:c11atomics)
         target_link_options(${target} PRIVATE /STACK:67108864,67108864 /GUARD:NO)
+        # Reproducible image (see the MinGW block): no link time stamp.
+        target_link_options(${target} PRIVATE /Brepro)
         # No console window in Release MSVC builds. /ENTRY keeps main() as
         # the entry point (not WinMain) while switching to the Windows subsystem.
         target_link_options(${target} PRIVATE
