@@ -11815,7 +11815,9 @@ static void handle_gl_present_ring(int id, const char *json)
  *   {"cmd":"present_ring","n":600}
  * -> events: [seq, frame, path, present_w, disp_w, disp_h, game_mode,
  *             native_43, fellback, tag_delta, nw_extra, gte_verts,
- *             ovh_prims, bd_veto] */
+ *             ovh_prims, bd_veto, d24_flags, d24_rows_blanked]
+ * d24_flags: 1 depth24 staged, 2 movie-cutover full blank, 4 MDEC row record
+ * active; d24_rows_blanked: source rows the row record presented black. */
 static void handle_present_ring(int id, const char *json)
 {
     static const char *pres_path_name[4] =
@@ -11825,24 +11827,25 @@ static void handle_present_ring(int id, const char *json)
     if (n > 4096) n = 4096;
     uint64_t total = present_ring_total();
     uint64_t start = total > (uint64_t)n ? total - (uint64_t)n : 0;
-    int bufsz = 96 + n * 128;
+    int bufsz = 96 + n * 160;
     char *buf = (char *)malloc((size_t)bufsz);
     if (!buf) { send_err(id, "alloc failed"); return; }
     int pos = snprintf(buf, bufsz,
                        "{\"id\":%d,\"ok\":true,\"total\":%llu,\"events\":[",
                        id, (unsigned long long)total);
     int first = 1;
-    for (uint64_t s = start; s < total && pos < bufsz - 128; s++) {
+    for (uint64_t s = start; s < total && pos < bufsz - 160; s++) {
         PresRingEntry e;
         if (!present_ring_get(s, &e)) continue;
         pos += snprintf(buf + pos, bufsz - pos,
-                        "%s[%llu,%u,\"%s\",%u,%u,%u,%u,%u,%u,%ld,%u,%u,%u,%u]",
+                        "%s[%llu,%u,\"%s\",%u,%u,%u,%u,%u,%u,%ld,%u,%u,%u,%u,%u,%u]",
                         first ? "" : ",", (unsigned long long)s, e.frame,
                         e.path < 4 ? pres_path_name[e.path] : "?",
                         e.present_w, e.disp_w, e.disp_h,
                         e.game_mode, e.native_43, e.wide_fellback,
                         (long)e.tag_delta, e.nw_extra,
-                        e.gte_verts, e.ovh_prims, e.bd_veto);
+                        e.gte_verts, e.ovh_prims, e.bd_veto,
+                        e.d24_flags, e.d24_rows_blanked);
         first = 0;
     }
     pos += snprintf(buf + pos, bufsz - pos, "]}");

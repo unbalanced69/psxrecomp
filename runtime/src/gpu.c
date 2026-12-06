@@ -3850,17 +3850,67 @@ static uint32_t s_d24_prev_disp_h = 0;  /* last GP1(07h) band height */
  * record so restoring a movie preserves both its pixels and its black bars. */
 static uint8_t s_d24_rows[512];
 static int s_d24_streaming;
+/* A rising MDEC edge clears the record, but the frame already on screen must
+ * not go black with it. A stream that pauses past the activity window and
+ * resumes (Chronicles of the Sword's title cards decode one frame every ~10
+ * vblanks into the hidden buffer, then flip) would otherwise present its
+ * displayed buffer black from the edge until the flip: a black flash per
+ * burst. So the rows the record held under the display area at the edge stay
+ * visible while that display area is unchanged and the new session has not
+ * uploaded into it. A double-buffered movie flips to its fresh buffer, which
+ * drops the hold; a movie decoding straight into the displayed buffer drops
+ * it on its first upload there, so stale borders of an earlier, larger movie
+ * still present black. The edge itself is latched and applied at the first
+ * upload, so presents between the edge and that upload keep the record. */
+static int s_d24_edge_pending;
+static uint8_t s_d24_held[512];   /* record rows on screen at the edge */
+static int s_d24_hold;            /* held rows still presentable */
+static uint32_t s_d24_hold_y;     /* display_y the hold belongs to */
+static uint32_t s_d24_rows_blanked; /* diagnostics only, not guest state */
+uint32_t gpu_depth24_take_rows_blanked(void) {
+    const uint32_t n = s_d24_rows_blanked;
+    s_d24_rows_blanked = 0;
+    return n;
+}
 static void depth24_reset_rows(void) {
     memset(s_d24_rows, 0, sizeof(s_d24_rows));
     s_d24_streaming = 0;
+    s_d24_edge_pending = 0;
+    s_d24_hold = 0;
 }
 
 static int depth24_update_stream(void) {
     int active = mdec_recently_active(10);
     if (active && !s_d24_streaming)
-        memset(s_d24_rows, 0, sizeof(s_d24_rows));
+        s_d24_edge_pending = 1;
     s_d24_streaming = active;
     return active;
+}
+
+static int depth24_rows_overlap(uint32_t y0, uint32_t h0, uint32_t y1, uint32_t h1) {
+    /* Physical rows wrap at 512. */
+    for (uint32_t r = 0; r < h0 && r < 512u; r++) {
+        const uint32_t d = ((y0 + r) - y1) & 511u;
+        if (d < h1)
+            return 1;
+    }
+    return 0;
+}
+
+static void depth24_mark_upload(uint32_t y, uint32_t h) {
+    GpuDisplayInfo di;
+    gpu_get_display_info(&di);
+    if (s_d24_edge_pending) {
+        memcpy(s_d24_held, s_d24_rows, sizeof(s_d24_held));
+        s_d24_hold = 1;
+        s_d24_hold_y = di.display_y;
+        memset(s_d24_rows, 0, sizeof(s_d24_rows));
+        s_d24_edge_pending = 0;
+    }
+    if (s_d24_hold && depth24_rows_overlap(y, h, di.display_y, di.height))
+        s_d24_hold = 0;
+    for (uint32_t row = 0; row < h; row++)
+        s_d24_rows[(y + row) & 511u] = 1;
 }
 
 static void depth24_note_upload(uint32_t x, uint32_t w);
@@ -3876,8 +3926,7 @@ static void gp0_commit_cpu_to_vram(void) {
     /* Check the activity edge before marking, so the first upload of a
      * movie survives even when no present has seen MDEC start yet. */
     if (gpu_display_is_depth24() && depth24_update_stream())
-        for (uint32_t row = 0; row < vram_write_h; row++)
-            s_d24_rows[(vram_write_y + row) & 511u] = 1;
+        depth24_mark_upload(vram_write_y, vram_write_h);
     depth24_note_upload(vram_write_x, vram_write_w);
     gp0_state = GP0_IDLE;
     vram_write_remaining = 0;
@@ -4844,8 +4893,12 @@ uint32_t gpu_display_pixel_argb(const GpuDisplayInfo* di, uint32_t x, uint32_t y
 void gpu_depth24_present_row(const GpuDisplayInfo* di, uint32_t y, uint32_t* out,
                              uint32_t count) {
     uint32_t vy = (di->display_y + y) & 511u;
-    if (depth24_update_stream() && !s_d24_rows[vy]) {
+    if (s_d24_hold && di->display_y != s_d24_hold_y)
+        s_d24_hold = 0;
+    if (depth24_update_stream() && !s_d24_rows[vy] &&
+        !(s_d24_hold && s_d24_held[vy])) {
         for (uint32_t x = 0; x < count; x++) out[x] = 0xFF000000u;
+        s_d24_rows_blanked++;
         return;
     }
     uint32_t base_byte_x = (di->display_x & 1023u) * 2u;
@@ -8609,7 +8662,10 @@ static int gpu_snap_emit(PstW *w) {
     WU(s_d24_upload_x1); WI(s_d24_present_hold | 0x200 | (s_d24_present_skip ? 0x100 : 0));
     WU(s_d24_prev_disp_h);
     WU(gpuread_data_last);
-    WU(s_d24_streaming);
+    /* Bit 0 streaming, bit 1 edge pending. Older snapshots stored 0/1 here,
+     * which reads back as no pending edge. The on-screen hold is not saved:
+     * a restore presents the restored record as is. */
+    WU((uint32_t)(s_d24_streaming != 0) | ((uint32_t)(s_d24_edge_pending != 0) << 1));
     /* Pack the presentation row record to keep private checkpoints bounded. */
     for (unsigned first = 0; first < 512u; first += 32u) {
         uint32_t rows = 0;
@@ -8658,8 +8714,10 @@ static int gpu_snap_parse(PstR *r) {
         ? (s_d24_present_hold & 0x100) != 0
         : (s_d24_present_hold & 0x100) || (s_d24_present_hold & 0xFF) > 0;
     s_d24_present_hold &= 0xFF;
-    RU(s_d24_streaming);
-    s_d24_streaming = s_d24_streaming != 0;
+    if (!pst_r_u32(r, &u)) return 0;
+    s_d24_streaming = (int)(u & 1u);
+    s_d24_edge_pending = (int)((u >> 1) & 1u);
+    s_d24_hold = 0;
     for (unsigned first = 0; first < 512u; first += 32u) {
         uint32_t rows;
         RU(rows);

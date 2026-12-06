@@ -8523,6 +8523,8 @@ static PresRingEntry* present_ring_commit(uint8_t path, uint16_t disp_w,
     e->gte_verts     = (uint16_t)(ws.gte_verts > 0xFFFF ? 0xFFFF : ws.gte_verts);
     e->ovh_prims     = (uint16_t)(ws.ovh_prims > 0xFFFF ? 0xFFFF : ws.ovh_prims);
     e->bd_veto       = (uint8_t)(ws.bd_veto != 0);
+    e->d24_flags     = 0;
+    e->d24_rows_blanked = 0;
     return e;
 }
 
@@ -8605,15 +8607,23 @@ static void depth24_cutover_tick(int depth24) {
  * Optional short cutover blank: full-frame black for 1–2 presents on movie
  * start / long idle resume only (see depth24_cutover_tick). */
 static void depth24_stage_scanout(const GpuDisplayInfo *di, uint32_t *buf,
-                                  uint32_t w) {
+                                  uint32_t w, PresRingEntry *pres) {
     if (!di || !buf || w == 0u)
         return;
     /* gpu.c stages the visible rows and black-fills the uncovered trailing
      * columns (the same code depth24_present_hold_exec_test renders). */
+    (void)gpu_depth24_take_rows_blanked();
     const uint32_t rows = gpu_depth24_stage_scanout(
         di, buf, w, (uint32_t)g_video_depth24_trailing_margin);
+    if (pres) {
+        const uint32_t blanked = gpu_depth24_take_rows_blanked();
+        pres->d24_flags = (uint8_t)(PRES_D24_STAGED |
+            (mdec_recently_active(10) ? PRES_D24_STREAMING : 0u));
+        pres->d24_rows_blanked = (uint16_t)(blanked > 0xFFFFu ? 0xFFFFu : blanked);
+    }
     if (rows == 0u || w < 8u || s_d24_cutover_blank <= 0)
         return;
+    if (pres) pres->d24_flags |= PRES_D24_CUTOVER;
     s_d24_cutover_blank--;
     const size_t count = (size_t)w * di->screen_height;
     for (size_t i = 0; i < count; i++)
@@ -11342,7 +11352,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                  * sync_cpu (FBO readback clobbers RGB888). Batch per-scanline
                  * (see gpu_depth24_present_row) instead of a per-pixel call
                  * chain — this loop was the FMV present-side cost. */
-                depth24_stage_scanout(&di, sdl_pixel_buf, present_w);
+                depth24_stage_scanout(&di, sdl_pixel_buf, present_w, pres_entry);
                 vk_renderer_present_cpu(sdl_pixel_buf, (int)present_w,
                                         (int)present_h,
                                         0 /* nearest */, fmv_frame ? 1 : 0);
@@ -11422,7 +11432,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                 /* Batch per-scanline (see gpu_depth24_present_row) — the
                  * per-pixel call chain was the dominant FMV present cost
                  * (3x the VRAM touches of the 16-bit path below). */
-                depth24_stage_scanout(&di, sdl_pixel_buf, present_w);
+                depth24_stage_scanout(&di, sdl_pixel_buf, present_w, pres_entry);
             } else {
                 for (uint32_t y = 0; y < h; y++) {
                     for (uint32_t x = 0; x < present_w; x++) {

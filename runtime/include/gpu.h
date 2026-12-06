@@ -80,6 +80,10 @@ void gpu_depth24_present_row(const GpuDisplayInfo* di, uint32_t y, uint32_t* out
  * source rows staged. */
 uint32_t gpu_depth24_stage_scanout(const GpuDisplayInfo* di, uint32_t* buf,
                                    uint32_t w, uint32_t margin);
+/* Source rows gpu_depth24_present_row presented black because the current
+ * movie's row record does not hold them, since the last call (diagnostics:
+ * present ring d24_rows_blanked). */
+uint32_t gpu_depth24_take_rows_blanked(void);
 /* Depth24: RGB columns covered by CPU→VRAM uploads since the last reset.
  * Returns 0 when no uploads yet, crtc_w when coverage is full/unknown-beyond,
  * else the covered RGB width. Present black-fills [limit, crtc_w) without
