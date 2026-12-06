@@ -253,6 +253,10 @@ typedef struct CDROMDebugState {
     uint8_t filter_file;
     uint8_t filter_channel;
     uint8_t muted;
+    /* CD-to-SPU volume matrix [cd_side][spu_side] (0 = left, 1 = right),
+     * as applied to decoded XA/CD-DA, and as latched before the apply bit. */
+    uint8_t decode_vol[2][2];
+    uint8_t pending_vol[2][2];
     int read_delay;
     /* Cycles until a held CD response is presented to INTC (0 = ready). */
     int irq_present_delay;

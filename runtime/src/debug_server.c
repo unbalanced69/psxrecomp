@@ -6371,6 +6371,8 @@ static void handle_cdrom_state(int id, const char *json)
              "\"accel_consumer_waits\":%llu,\"accel_consumer_wait_cycles\":%llu,"
              "\"ring_starved\":%llu,\"ring_dropped\":%llu,"
              "\"filter_file\":%u,\"filter_channel\":%u,\"muted\":%u,"
+             "\"cd_volume\":{\"l_to_l\":%u,\"l_to_r\":%u,\"r_to_r\":%u,\"r_to_l\":%u},"
+             "\"cd_volume_pending\":{\"l_to_l\":%u,\"l_to_r\":%u,\"r_to_r\":%u,\"r_to_l\":%u},"
              "\"seek_msf\":[%u,%u,%u],"
              "\"pending\":{\"cmd\":\"0x%02X\",\"active\":%d,\"delay\":%d,\"phase\":%d},"
              "\"last_sector\":{\"lba\":%d,\"size\":%d,\"frame\":%u,"
@@ -6393,6 +6395,8 @@ static void handle_cdrom_state(int id, const char *json)
              (unsigned long long)s.ring_starved,
              (unsigned long long)s.ring_dropped,
              s.filter_file, s.filter_channel, s.muted,
+             s.decode_vol[0][0], s.decode_vol[0][1], s.decode_vol[1][1], s.decode_vol[1][0],
+             s.pending_vol[0][0], s.pending_vol[0][1], s.pending_vol[1][1], s.pending_vol[1][0],
              s.seek_min, s.seek_sec, s.seek_sect,
              s.pending_cmd, s.pending_pending, s.pending_delay,
              s.pending_phase,
