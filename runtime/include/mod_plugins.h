@@ -256,6 +256,16 @@ void psx_mod_set_disc_request_provider(PSXModDiscRequestProvider provider);
 /* Effective-disc LBA and byte size of a file (directory records patched by
  * active mods apply, so a relocated file reports its new extent). */
 int psx_mod_disc_file_extent(const char* path, uint32_t* lba, uint32_t* size);
+/* Captions (subtitles) for spoken XA audio.
+ * psx_mod_xa_played: the last XA-ADPCM sector the CD drive decoded to the SPU
+ * (LBA, XA file and channel) and a count of such sectors that only moves
+ * while XA audio plays. Returns 0 before the first. Emulation thread.
+ * psx_mod_set_caption: show bottom-centred caption text (word-wrapped,
+ * printable ASCII, '
+' breaks a line) until replaced; NULL/"" clears it.
+ * Host presentation only, never guest state. Emulation thread. */
+int  psx_mod_xa_played(uint32_t* lba, uint8_t* file, uint8_t* channel, uint64_t* seq);
+void psx_mod_set_caption(const char* text);
 /* Experimental retained-texture service (currently OpenGL only). IDs are
  * nonzero, stable game-owned identities, NOT GL names. Banks are immutable
  * 16-bit PS1 texels/indices with a caller-selected row pitch (width).

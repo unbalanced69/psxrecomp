@@ -80,6 +80,10 @@ void cdrom_timing_stats_json(char* out, int cap);
  * never deliver can be found from a release build. Diagnostics only. */
 void cdrom_silent_read_stats(uint32_t *starts, uint32_t *silent, uint32_t *longest_run);
 int cdrom_get_delivered_lba(void);
+/* The last XA-ADPCM audio sector decoded to the SPU: its LBA, XA file and
+ * channel, and a count of such sectors since boot (moves only while XA audio
+ * plays). Returns 0 before the first one. Presentation only (captions). */
+int cdrom_get_xa_played(int *lba, int *file, int *channel, uint64_t *seq);
 /* Presentation-only stream identity. Advances on a successful SetLoc or
  * seek, independent of host time; not part of emulated controller state. */
 uint64_t cdrom_get_stream_generation(void);

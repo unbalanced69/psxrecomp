@@ -9251,10 +9251,11 @@ static void present_image_ring_gl_forget(void) {}  /* no ring in this build */
 /* Host overlays (OSD text, volume bar, rewind strip, savestate menu) are
  * rasterized by the emulation thread. A recorded present carries a copy taken
  * at record time; replay draws that copy (ov_* below), never the live ones. */
+#define GL_OV_COUNT 5   /* toast, volume, rewind, menu, caption */
 static struct {
     int valid, needs_present;
-    const uint32_t *px[4];
-    int w[4], h[4];
+    const uint32_t *px[GL_OV_COUNT];
+    int w[GL_OV_COUNT], h[GL_OV_COUNT];
     float slide;
 } s_rth_ov;
 static int ov_image(int i, const uint32_t **px, int *w, int *h) {
@@ -9266,6 +9267,7 @@ static int ov_image(int i, const uint32_t **px, int *w, int *h) {
     case 0: return host_osd_image(px, w, h);
     case 1: return host_osd_volume_image(px, w, h);
     case 2: return psx_rewind_overlay_image(px, w, h);
+    case 4: return host_osd_caption_image(px, w, h);
     default: return psx_host_menu_overlay_image(px, w, h);
     }
 }
@@ -9600,6 +9602,15 @@ static void gl_swap_with_osd(void) {
                 if (dh < 8) dh = oh;
                 vy = wh - (int)((float)dh * slide + 0.5f);
                 gl_draw_osd_image(px, ow, oh, dw, dh, 0, vy, ww, wh);
+            }
+            /* Captions (host_osd_set_caption) are part of the picture the
+             * player sees, like the HUD layer: captures keep them. */
+            if (ov_image(4, &px, &ow, &oh) && px) {
+                const int dw = ow * ui, dh = oh * ui;
+                int vx = (ww > dw) ? ((ww - dw) / 2) : 0;
+                int vy = wh - dh - 2 * margin;
+                if (vy < 0) vy = 0;
+                gl_draw_osd_image(px, ow, oh, dw, dh, vx, vy, ww, wh);
             }
             if (!cap_on && ov_image(3, &px, &ow, &oh) && px)
                 gl_draw_osd_image(px, ow, oh, ww, wh, 0, 0, ww, wh);
@@ -10081,7 +10092,7 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
     coh_record(GL_COH_PRESENT, disp_x, disp_y, disp_x + w - 1, disp_y + h - 1);
     if (geometry && !postfx_active() && !psx_host_ui_capture_active() &&
         !ov_needs_present() && !s_rth_ov.px[0] && !s_rth_ov.px[1] &&
-        !s_rth_ov.px[2] && !s_rth_ov.px[3])
+        !s_rth_ov.px[2] && !s_rth_ov.px[3] && !s_rth_ov.px[4])
         presentation_display_arm(w, h, linear, force_4_3, geometry_crop);
 }
 
@@ -11001,14 +11012,14 @@ static int rth_record_mode(void) {
 typedef struct RthOvHdr {
     uint64_t latency_frame,guest_cycle;
     GeometryTiming geometry_timing;
-    int32_t needs_present, has, w[4], h[4];
+    int32_t needs_present, has, w[GL_OV_COUNT], h[GL_OV_COUNT];
     float   slide;
     int32_t args[8], nargs;
 } RthOvHdr;
 
 static int rth_record_present(uint16_t op, int n, const int32_t *v) {
-    const uint32_t *px[4] = { NULL, NULL, NULL, NULL };
-    int w[4] = { 0 }, h[4] = { 0 };
+    const uint32_t *px[GL_OV_COUNT] = { NULL };
+    int w[GL_OV_COUNT] = { 0 }, h[GL_OV_COUNT] = { 0 };
     RthOvHdr hd;
     memset(&hd, 0, sizeof hd);
     hd.latency_frame=latency_ring_current_frame();
@@ -11016,7 +11027,7 @@ static int rth_record_present(uint16_t op, int n, const int32_t *v) {
     hd.geometry_timing = s_geometry_record_timing;
     s_geometry_record_timing = (GeometryTiming){0};
     hd.needs_present = host_osd_needs_present();
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < GL_OV_COUNT; i++) {
         if (ov_image(i, &px[i], &w[i], &h[i]) && px[i] && w[i] > 0 && h[i] > 0) {
             hd.has |= 1 << i; hd.w[i] = w[i]; hd.h[i] = h[i];
         }
@@ -11025,13 +11036,13 @@ static int rth_record_present(uint16_t op, int n, const int32_t *v) {
     hd.nargs = n;
     for (int i = 0; i < n && i < 8; i++) hd.args[i] = v[i];
     size_t bytes = sizeof hd;
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < GL_OV_COUNT; i++)
         if (hd.has & (1 << i)) bytes += (size_t)hd.w[i] * hd.h[i] * 4u;
     uint8_t *p = (uint8_t *)rt_cmd_begin(op, 0, (uint32_t)bytes);
     if (!p) return 0;
     memcpy(p, &hd, sizeof hd);
     uint8_t *q = p + sizeof hd;
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < GL_OV_COUNT; i++)
         if (hd.has & (1 << i)) {
             size_t n4 = (size_t)hd.w[i] * hd.h[i] * 4u;
             memcpy(q, px[i], n4);
@@ -11075,7 +11086,7 @@ static void rth_present_payload(uint16_t op, const uint8_t *p) {
     s_rth_ov.valid = 1;
     s_rth_ov.needs_present = hd.needs_present;
     s_rth_ov.slide = hd.slide;
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < GL_OV_COUNT; i++)
         if (hd.has & (1 << i)) {
             s_rth_ov.px[i] = (const uint32_t *)q;
             s_rth_ov.w[i] = hd.w[i];

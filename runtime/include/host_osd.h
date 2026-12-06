@@ -44,6 +44,15 @@ int host_osd_image(const uint32_t **pixels, int *w, int *h);          /* text */
 int host_osd_volume_image(const uint32_t **pixels, int *w, int *h);   /* bar */
 void host_osd_present_done(void);
 
+/* Bottom-centred caption (subtitles). The text word-wraps into at most four
+ * lines on a dark panel; '
+' forces a break; printable ASCII only (anything
+ * else draws as '?'). NULL/empty clears it. Unlike the toasts it is part of
+ * the picture: unattended captures keep it, and it does not need the
+ * launcher build. Same thread as the other host_osd setters (emulation). */
+void host_osd_set_caption(const char *text);
+int  host_osd_caption_image(const uint32_t **pixels, int *w, int *h);
+
 /* Software / SDL_Renderer path: draw overlays over the current backbuffer. */
 struct SDL_Renderer;
 void host_osd_draw_sdl(struct SDL_Renderer *renderer);

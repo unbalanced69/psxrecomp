@@ -177,6 +177,9 @@ static SDL_Texture *s_sdl_ssm_tex;
 static int          s_sdl_ssm_tw;
 static int          s_sdl_ssm_th;
 static SDL_Renderer *s_sdl_ren;
+static SDL_Texture *s_sdl_cap_tex;
+static int          s_sdl_cap_tw;
+static int          s_sdl_cap_th;
 #endif
 
 static int clamp_pct(int p) {
@@ -470,7 +473,108 @@ int host_volume_adjust(int delta) {
     return s_volume;
 }
 
+/* ---- Captions -------------------------------------------------------------
+ * Authored for a 480-tall present like the rest of the OSD (the compositor
+ * scales by height/480): 8x8 glyphs drawn 2x, at most CAP_COLS per line. */
+#define CAP_COLS      36
+#define CAP_LINES      4
+#define CAP_SCALE      2
+#define CAP_PAD_X      5
+#define CAP_PAD_Y      3
+#define CAP_LINE_GAP   2
+#define CAP_TEXT_BYTES 512
+#define CAP_IMG_W ((CAP_PAD_X * 2 + CAP_COLS * OSD_GLYPH_W) * CAP_SCALE)
+#define CAP_IMG_H ((CAP_PAD_Y * 2 + CAP_LINES * (OSD_GLYPH_H + CAP_LINE_GAP)) * CAP_SCALE)
+static char     s_cap_text[CAP_TEXT_BYTES];
+static int      s_cap_dirty = 0;
+static int      s_cap_clear = 0;   /* one more present to erase the last one */
+static uint32_t s_cap_img[CAP_IMG_W * CAP_IMG_H];
+static int      s_cap_w, s_cap_h;
+
+void host_osd_set_caption(const char *text) {
+    if (!text) text = "";
+    if (strncmp(text, s_cap_text, sizeof s_cap_text - 1) == 0) return;
+    if (!text[0] && s_cap_text[0]) s_cap_clear = 1;
+    snprintf(s_cap_text, sizeof s_cap_text, "%s", text);
+    s_cap_dirty = 1;
+}
+
+/* Greedy word wrap; a word longer than a line is cut. Returns the line count. */
+static int cap_wrap(const char *t, char out[CAP_LINES][CAP_COLS + 1]) {
+    int n = 0, len = 0;
+    out[0][0] = '\0';
+    while (*t && n < CAP_LINES) {
+        if (*t == '\n') { out[n][len] = '\0'; if (++n < CAP_LINES) { len = 0; out[n][0] = '\0'; } t++; continue; }
+        if (*t == ' ') { t++; continue; }
+        int wl = 0;
+        while (t[wl] && t[wl] != ' ' && t[wl] != '\n') wl++;
+        if (len && len + 1 + (wl < CAP_COLS ? wl : CAP_COLS) > CAP_COLS) {
+            out[n][len] = '\0';
+            if (++n >= CAP_LINES) break;
+            len = 0;
+        }
+        if (len) out[n][len++] = ' ';
+        for (int i = 0; i < wl && len < CAP_COLS; i++) out[n][len++] = t[i];
+        out[n][len] = '\0';
+        t += wl;
+    }
+    if (n < CAP_LINES && len) n++;
+    return n;
+}
+
+static void rasterize_caption(void) {
+    char lines[CAP_LINES][CAP_COLS + 1];
+    const int count = cap_wrap(s_cap_text, lines);
+    int widest = 0;
+    for (int li = 0; li < count; li++) {
+        const int l = (int)strlen(lines[li]);
+        if (l > widest) widest = l;
+    }
+    s_cap_w = (CAP_PAD_X * 2 + widest * OSD_GLYPH_W) * CAP_SCALE;
+    s_cap_h = (CAP_PAD_Y * 2 + count * OSD_GLYPH_H + (count - 1) * CAP_LINE_GAP) * CAP_SCALE;
+    for (int i = 0; i < s_cap_w * s_cap_h; i++) s_cap_img[i] = 0xFF101010u;
+    for (int li = 0; li < count; li++) {
+        const int len = (int)strlen(lines[li]);
+        /* each line centred in the panel */
+        const int x_cells = CAP_PAD_X * 2 + (widest - len) * OSD_GLYPH_W;
+        const int line_y = CAP_PAD_Y + li * (OSD_GLYPH_H + CAP_LINE_GAP);
+        for (int ci = 0; ci < len; ci++) {
+            unsigned char ch = (unsigned char)lines[li][ci];
+            if (ch < 32 || ch > 126) ch = '?';
+            const uint8_t *g = FONT8X8[ch - 32];
+            for (int row = 0; row < OSD_GLYPH_H; row++)
+                for (int col = 0; col < OSD_GLYPH_W; col++) {
+                    if (!(g[row] & (1u << col))) continue;
+                    const int x0 = (x_cells * CAP_SCALE) / 2 + (ci * OSD_GLYPH_W + col) * CAP_SCALE;
+                    const int y0 = (line_y + row) * CAP_SCALE;
+                    for (int dy = 0; dy < CAP_SCALE; dy++)
+                        for (int dx = 0; dx < CAP_SCALE; dx++) {
+                            const int x = x0 + dx, y = y0 + dy;
+                            if ((unsigned)x < (unsigned)s_cap_w && (unsigned)y < (unsigned)s_cap_h)
+                                s_cap_img[y * s_cap_w + x] = 0xFFFFFFFFu;
+                        }
+                }
+        }
+    }
+    s_cap_dirty = 0;
+}
+
+int host_osd_caption_image(const uint32_t **pixels, int *w, int *h) {
+    if (!s_cap_text[0]) {
+        if (pixels) *pixels = NULL;
+        if (w) *w = 0;
+        if (h) *h = 0;
+        return 0;
+    }
+    if (s_cap_dirty) rasterize_caption();
+    if (pixels) *pixels = s_cap_img;
+    if (w) *w = s_cap_w;
+    if (h) *h = s_cap_h;
+    return 1;
+}
+
 int host_osd_needs_present(void) {
+    if (s_cap_text[0] || s_cap_clear) return 1;
     if (psx_rewind_needs_present()) return 1;
     if (psx_savestate_menu_needs_present()) return 1;
 #if !HOST_OSD_VISUAL
@@ -535,6 +639,7 @@ int host_osd_volume_image(const uint32_t **pixels, int *w, int *h) {
 }
 
 void host_osd_present_done(void) {
+    if (!s_cap_text[0]) s_cap_clear = 0;
 #if !HOST_OSD_VISUAL
     return;
 #else
@@ -569,8 +674,23 @@ void host_osd_draw_sdl(struct SDL_Renderer *renderer) {
                           px, w, h, x, y, dw, dh);
         }
     }
-    host_osd_present_done();
 #endif
+    {
+        const uint32_t *px;
+        int w, h, lw = 640, lh = 480;
+        if (host_osd_caption_image(&px, &w, &h) && px) {
+            sdl_logical_size(renderer, &lw, &lh);
+            int ui = lh / 480;
+            if (ui < 1) ui = 1;
+            if (ui > 8) ui = 8;
+            const int dw = w * ui, dh = h * ui;
+            int y = lh - dh - 16 * ui;
+            if (y < 0) y = 0;
+            sdl_blit_argb(renderer, &s_sdl_cap_tex, &s_sdl_cap_tw, &s_sdl_cap_th,
+                          px, w, h, (lw - dw) / 2, y, dw, dh);
+        }
+    }
+    host_osd_present_done();
     {
         const uint32_t *px = NULL;
         int w = 0, h = 0;

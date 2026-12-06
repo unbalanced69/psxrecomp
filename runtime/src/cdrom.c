@@ -193,6 +193,11 @@ static void ring_note_starved(void) {
 
 static uint8_t last_sector_buffer[SECTOR_BUFFER_SIZE];
 static int last_sector_lba;
+/* Last XA-ADPCM sector sent to the SPU (presentation only: captions). Not
+ * emulated state, so not in savestates. */
+static int      xa_played_lba = -1;
+static uint8_t  xa_played_file, xa_played_channel;
+static uint64_t xa_played_seq;
 /* Set from a read's seek until its first sector arrives: the last sector's header
  * no longer says where the drive is, so GetlocL has nothing to report (PSX-SPX
  * cdromdrive, "GetlocL - Command 10h": it fails in the Seek phase "shortly after a
@@ -364,6 +369,13 @@ int cdrom_get_setloc_lba(void) { return s_setloc_lba; }
  * carrying sector 125113's bytes was read as "the game asked for 125113"
  * when the open question was precisely WHICH sector's data it drained. */
 int cdrom_get_delivered_lba(void) { return last_sector_lba; }
+int cdrom_get_xa_played(int *lba, int *file, int *channel, uint64_t *seq) {
+    if (lba) *lba = xa_played_lba;
+    if (file) *file = xa_played_file;
+    if (channel) *channel = xa_played_channel;
+    if (seq) *seq = xa_played_seq;
+    return xa_played_seq != 0;
+}
 uint64_t cdrom_get_stream_generation(void) { return s_stream_generation; }
 /* SetLoc is already reset and serialized with the controller. A second host
  * copy would retain the newer movie after loading an earlier CD snapshot. */
@@ -1464,6 +1476,10 @@ static int maybe_deliver_xa_audio(const uint8_t* raw_data, int lba,
     cd_apply_decode_volume(pcm_44100, out_frames);
     xa_zero_scan(pcm_44100, out_frames, lba, 1);
     spu_cd_audio_push(pcm_44100, out_frames);
+    xa_played_lba = lba;
+    xa_played_file = file;
+    xa_played_channel = channel;
+    xa_played_seq++;
     trace_cdrom('A', 0,
                 ((uint32_t)file << 24) | ((uint32_t)channel << 16) |
                 ((uint32_t)coding << 8) | ((uint32_t)(out_frames / 32) & 0xFFu),

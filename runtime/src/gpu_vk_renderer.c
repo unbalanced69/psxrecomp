@@ -1754,13 +1754,16 @@ static void vk_osd_copy_rect(VkCommandBuffer cb, VkImage sc,
 
 static void vk_osd_blit(VkCommandBuffer cb, VkImage sc) {
     const uint32_t *text_px = NULL, *vol_px = NULL, *rw_px = NULL, *ssm_px = NULL;
-    int tw = 0, th = 0, vw = 0, vh = 0, rw = 0, rh = 0, sw = 0, sh = 0;
+    const uint32_t *cap_px = NULL;
+    int tw = 0, th = 0, vw = 0, vh = 0, rw = 0, rh = 0, sw = 0, sh = 0, cw = 0, ch = 0;
     const int have_text = host_osd_image(&text_px, &tw, &th) && text_px;
     const int have_vol = host_osd_volume_image(&vol_px, &vw, &vh) && vol_px;
     const int have_rw = psx_rewind_overlay_image(&rw_px, &rw, &rh) && rw_px;
     const int have_ssm =
         psx_host_menu_overlay_image(&ssm_px, &sw, &sh) && ssm_px;
-    if (!have_text && !have_vol && !have_rw && !have_ssm) {
+    const int have_cap = host_osd_caption_image(&cap_px, &cw, &ch) && cap_px &&
+                         cw <= (int)s_sc_extent.width && ch <= (int)s_sc_extent.height;
+    if (!have_text && !have_vol && !have_rw && !have_ssm && !have_cap) {
         host_osd_present_done();
         return;
     }
@@ -1778,7 +1781,9 @@ static void vk_osd_blit(VkCommandBuffer cb, VkImage sc) {
         have_rw ? (VkDeviceSize)rw * (VkDeviceSize)rh * 4u : 0;
     VkDeviceSize ssm_bytes =
         have_ssm ? (VkDeviceSize)sw * (VkDeviceSize)sh * 4u : 0;
-    VkDeviceSize bytes = text_bytes + vol_bytes + rw_bytes + ssm_bytes;
+    VkDeviceSize cap_bytes =
+        have_cap ? (VkDeviceSize)cw * (VkDeviceSize)ch * 4u : 0;
+    VkDeviceSize bytes = text_bytes + vol_bytes + rw_bytes + ssm_bytes + cap_bytes;
     if (bytes > s_osd_cap) {
         p_vkQueueWaitIdle(s_queue);
         osd_staging_free();
@@ -1821,6 +1826,13 @@ static void vk_osd_blit(VkCommandBuffer cb, VkImage sc) {
                     ? (((int)s_sc_extent.height - sh) / 2)
                     : 0;
         vk_osd_copy_rect(cb, sc, ssm_px, sw, sh, x, y, off);
+        off += ssm_bytes;
+    }
+    if (have_cap) {   /* bottom centre, 1:1 (copies cannot scale) */
+        int x = ((int)s_sc_extent.width - cw) / 2;
+        int y = (int)s_sc_extent.height - ch - 2 * margin;
+        if (y < 0) y = 0;
+        vk_osd_copy_rect(cb, sc, cap_px, cw, ch, x, y, off);
     }
     host_osd_present_done();
 }
