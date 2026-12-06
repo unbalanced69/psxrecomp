@@ -295,6 +295,11 @@ static uint8_t cd_muted;
 
 #define CDROM_SKIP_NONE 0
 #define CDROM_SKIP_XA_AUDIO_REALTIME 1
+/* A CD-DA sector passed under the head during ReadN/ReadS. It never reaches
+ * the data FIFO: with Setmode.CDDA it plays through the CD audio path,
+ * without it the drive skips it (see read_sector_at_with_raw). */
+#define CDROM_SKIP_CDDA_READ_PLAYED 2
+#define CDROM_SKIP_CDDA_READ_IGNORED 3
 
 typedef struct CDROMSectorDelivery {
     uint8_t raw_mode;
@@ -1466,6 +1471,25 @@ static int maybe_deliver_xa_audio(const uint8_t* raw_data, int lba,
     return 1;
 }
 
+static int cdda_track_for_lba(uint32_t lba);
+
+/* Subchannel Q control of the sector at `lba` says audio: it lies in (or in
+ * the pregap of) a CD-DA track of the mounted image. */
+static int read_lba_is_cdda(int lba) {
+    if (!iso_handle || lba < 0) return 0;
+    int track = cdda_track_for_lba((uint32_t)lba);
+    return track > 0 && iso_cdda_track_is_audio(iso_handle, track);
+}
+
+/* BIN/CUE CD-DA sectors store signed 16-bit interleaved stereo in
+ * little-endian byte order. */
+static void cdda_pcm_from_raw(const uint8_t *raw, int16_t *pcm) {
+    for (int i = 0; i < CDDA_SECTOR_FRAMES * 2; ++i) {
+        uint16_t u = (uint16_t)raw[i * 2 + 0] | ((uint16_t)raw[i * 2 + 1] << 8);
+        pcm[i] = (int16_t)u;
+    }
+}
+
 static int read_sector_at_with_raw(int min, int sec, int sect,
                                   const uint8_t* supplied_raw) {
     int lba = msf_to_lba(min, sec, sect);
@@ -1491,6 +1515,53 @@ static int read_sector_at_with_raw(int min, int sec, int sect,
         if (subq_replacements_active) update_last_valid_subq((uint32_t)lba);
     } else {
         memset(user_data, 0, sizeof(user_data));
+    }
+
+    /* CD-DA sector while Reading (ReadN/ReadS). The drive decides by the
+     * subchannel Q control bit, not by the bytes: an audio sector carries no
+     * sync/header/subheader, so it must not be classified as a Mode 2 / XA
+     * sector or copied to the data FIFO, and it raises no INT1. Mednafen
+     * PS_CDC::HandlePlayRead and DuckStation CDROM::DoSectorRead agree:
+     *   Setmode.CDDA=1 -> the sector plays as CD-DA (mute and the CD volume
+     *                     matrix apply);
+     *   Setmode.CDDA=0 -> the sector is skipped (no error).
+     * Either way the read position advances. (The 40h error for ReadN/ReadS
+     * on an all-audio disc with CDDA=0 is a separate command-time check:
+     * reject_audio_disc_data_read.) */
+    if (read_lba_is_cdda(lba)) {
+        memset(&delivery, 0, sizeof(delivery));
+        if (mode_reg & 0x01u) {
+            int16_t pcm[CDDA_SECTOR_FRAMES * 2];
+            if (!have_raw && !(iso_handle &&
+                               iso_read_cdda_sector(iso_handle, (uint32_t)lba,
+                                                    raw_data, RAW_SECTOR_SIZE)))
+                memset(raw_data, 0, RAW_SECTOR_SIZE);
+            cdda_pcm_from_raw(raw_data, pcm);
+            if (cd_muted) memset(pcm, 0, sizeof(pcm));
+            cd_apply_decode_volume(pcm, CDDA_SECTOR_FRAMES);
+            spu_cd_audio_push(pcm, CDDA_SECTOR_FRAMES);
+            cdda_sectors_played++;
+            delivery.skip_reason = CDROM_SKIP_CDDA_READ_PLAYED;
+        } else {
+            delivery.skip_reason = CDROM_SKIP_CDDA_READ_IGNORED;
+        }
+        const int kept = SECTOR_BUFFER_SIZE < RAW_SECTOR_SIZE ? SECTOR_BUFFER_SIZE
+                                                              : RAW_SECTOR_SIZE;
+        memcpy(last_sector_buffer, raw_data, (size_t)kept);
+        last_sector_lba = lba;
+        read_seek_landed();
+        last_sector_size = kept;
+        last_sector_frame = (uint32_t)s_frame_count;
+        last_sector_mode = mode_reg;
+        last_sector_have_raw = (uint8_t)(have_raw ? 1 : 0);
+        last_sector_raw_mode = 0;
+        last_sector_xa_file = last_sector_xa_channel = 0;
+        last_sector_xa_submode = last_sector_xa_coding = 0;
+        record_sector_history(lba, RAW_SECTOR_SIZE, mode_reg, have_raw,
+                              raw_data, &delivery);
+        trace_cdrom('S', 0, (uint32_t)lba, 0);
+        trace_cdrom('s', 0, delivery.skip_reason, 0);
+        return 0;
     }
 
     delivery = classify_raw_sector(raw_data, have_raw);
@@ -1910,13 +1981,7 @@ static void process_cdda_stream(uint32_t cycles) {
         if (!iso_read_cdda_sector(iso_handle, cdda_lba, raw, sizeof(raw))) {
             memset(pcm, 0, sizeof(pcm));
         } else {
-            /* BIN/CUE CD-DA sectors store signed 16-bit interleaved stereo in
-             * little-endian byte order. */
-            for (int i = 0; i < CDDA_SECTOR_FRAMES * 2; ++i) {
-                uint16_t u = (uint16_t)raw[i * 2 + 0] |
-                             ((uint16_t)raw[i * 2 + 1] << 8);
-                pcm[i] = (int16_t)u;
-            }
+            cdda_pcm_from_raw(raw, pcm);
         }
 
         if (mode_reg & 0x04u) deliver_cdda_report(pcm);
@@ -2576,16 +2641,24 @@ static void exec_command(uint8_t cmd) {
             set_irq(CDIRQ_ERROR);
             break;
         }
-        ++s_stream_generation;
-        stop_read_stream();
-        xa_reset_decode();
-        spu_cd_audio_reset();
-        stop_cdda_playback();
-        read_min = seek_min;
-        read_sec = seek_sec;
-        read_sect = seek_sect;
-        stat_reg |= CDSTAT_SEEK;
-        response_push(stat_reg);
+        {
+            /* Mednafen PS_CDC::Command_SeekL/SeekP build the INT3 status
+             * before entering the seeking state, so the acknowledge reports
+             * the drive as it was. While seeking, status is motor + SEEK only
+             * (MakeStatus: DS_SEEKING -> 0x40), and the seek ends in
+             * DS_STANDBY. */
+            const uint8_t ack_stat = stat_reg;
+            ++s_stream_generation;
+            stop_read_stream();
+            xa_reset_decode();
+            spu_cd_audio_reset();
+            stop_cdda_playback();
+            read_min = seek_min;
+            read_sec = seek_sec;
+            read_sect = seek_sect;
+            stat_reg = (uint8_t)((stat_reg & ~(CDSTAT_READ | CDSTAT_PLAY)) | CDSTAT_SEEK);
+            response_push(ack_stat);
+        }
         set_irq(CDIRQ_ACK);
         {
             int lat = seek_complete_delay_cycles();
@@ -2737,8 +2810,10 @@ static void process_pending(uint32_t cycles) {
 
     case 0x15: /* SeekL complete */
     case 0x16: /* SeekP complete */
-        stat_reg &= ~CDSTAT_SEEK;
-        stat_reg |= CDSTAT_READ;   /* PSX-CD-003: GT1 waits for READ after seek */
+        /* Mednafen: StatusAfterSeek = DS_STANDBY for SeekL/SeekP, so the
+         * INT2 status is motor only (0x02); MakeStatus reports READ only
+         * in DS_READING. */
+        stat_reg &= (uint8_t)~(CDSTAT_SEEK | CDSTAT_READ | CDSTAT_PLAY);
         setloc_seek_far = 0;
         setloc_pending = 0;
         last_sector_have_raw = GETLOCL_NO_HEADER;
@@ -3385,6 +3460,8 @@ void cdrom_debug_snapshot(CDROMDebugState* out) {
     out->filter_file = filter_file;
     out->filter_channel = filter_channel;
     out->muted = cd_muted;
+    memcpy(out->decode_vol, cd_decode_vol, sizeof out->decode_vol);
+    memcpy(out->pending_vol, cd_pending_vol, sizeof out->pending_vol);
     out->read_delay = read_delay;
     out->irq_present_delay = irq_present_rem_cycles();
     out->speed_divisor = g_disc_speed_divisor;

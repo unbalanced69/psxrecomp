@@ -3478,6 +3478,14 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
                  COMMAND ${Python3_EXECUTABLE}
                          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cdrom_audio_disc_read.py
                          ${CMAKE_C_COMPILER} ${CMAKE_CURRENT_BINARY_DIR}/audio-disc-read)
+        add_test(NAME cdrom_cdda_under_read_test
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cdrom_cdda_under_read.py
+                         ${CMAKE_C_COMPILER} ${CMAKE_CURRENT_BINARY_DIR}/cdda-under-read)
+        add_test(NAME cdrom_seek_status_test
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cdrom_seek_status.py
+                         ${CMAKE_C_COMPILER} ${CMAKE_CURRENT_BINARY_DIR}/seek-status)
         add_test(NAME bios_registry_zero_entry_guard_test
                  COMMAND ${Python3_EXECUTABLE}
                          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bios_registry_zero_entry.py)
