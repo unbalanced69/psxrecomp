@@ -116,6 +116,28 @@ int psx_game_register_netplay_function_entry(
     uint32_t address, PSXModFunctionEntryCallback callback);
 int psx_game_register_netplay_function_filter(
     uint32_t address, PSXModFunctionFilterCallback filter);
+/* Trusted game code: a callback on every guest VBlank of a netplay session
+ * (both peers, the same guest instant, replays included), independent of the
+ * cleared mod plan. Offline it never runs. Same rules as a VBlank plugin. */
+int psx_game_register_netplay_vblank(PSXModVBlankCallback callback);
+/* Trusted game code: rewrite this player's own pad as a netplay session
+ * samples it, before it is staged and sent. `buttons` is the active-low pad
+ * word; `sim_tick` is the netplay tick being sampled (a tick may be sampled
+ * more than once). The rewritten pad is what every peer receives and
+ * simulates, so the callback may read guest RAM to decide but must not
+ * write it. Offline it never runs. */
+typedef void (*PSXGameNetplayLocalPadCallback)(uint32_t seat, uint32_t sim_tick,
+                                               uint16_t* buttons);
+int psx_game_register_netplay_local_pad(PSXGameNetplayLocalPadCallback callback);
+/* Trusted game code: a host-only choice for how a netplay match starts,
+ * offered in the launcher room (its session selector, disabled for guests).
+ * labels[0] is the default; at most 8, strings must outlive the process.
+ * psx_game_netplay_start_option() answers the host's pick (0 on guests and
+ * when nothing is registered); PSX_NETPLAY_START_OPTION=N sets it for
+ * --netplay command-line sessions. */
+int psx_game_register_netplay_start_options(const char* title,
+                                            const char* const* labels, int count);
+int psx_game_netplay_start_option(void);
 /* Complete a guest function from its trusted entry callback after supplying
  * its full result. Valid only for that callback's CPU. Publishes pc=$ra and
  * prevents the original body from executing. Nested callbacks have separate

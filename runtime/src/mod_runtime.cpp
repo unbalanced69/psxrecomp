@@ -3767,9 +3767,113 @@ extern "C" int mod_runtime_disc_request(int *ready) {
     return result;
 }
 
+static bool game_netplay_hooks_enabled();
+/* Game-owned netplay VBlank hooks (psx_game_register_netplay_vblank): compiled
+ * into the executable, independent of the mod plan every online match clears,
+ * and run only in a netplay session, on guest VBlank like plan plugins. */
+static std::vector<PSXModVBlankCallback>& game_netplay_vblank_hooks() {
+    static std::vector<PSXModVBlankCallback> value;
+    return value;
+}
+
+extern "C" int psx_game_register_netplay_vblank(PSXModVBlankCallback callback) {
+    if (!callback) return 0;
+    auto& table = game_netplay_vblank_hooks();
+    for (PSXModVBlankCallback existing : table)
+        if (existing == callback) return 1;
+    table.push_back(callback);
+    return 1;
+}
+
+/* Game-owned netplay local-pad hooks (psx_game_register_netplay_local_pad). */
+static std::vector<PSXGameNetplayLocalPadCallback>& game_netplay_local_pad_hooks() {
+    static std::vector<PSXGameNetplayLocalPadCallback> value;
+    return value;
+}
+
+extern "C" int psx_game_register_netplay_local_pad(PSXGameNetplayLocalPadCallback callback) {
+    if (!callback) return 0;
+    auto& table = game_netplay_local_pad_hooks();
+    for (PSXGameNetplayLocalPadCallback existing : table)
+        if (existing == callback) return 1;
+    table.push_back(callback);
+    return 1;
+}
+
+extern "C" void mod_runtime_netplay_local_pad(uint32_t seat, uint32_t sim_tick,
+                                              uint16_t* buttons) {
+    if (!buttons || game_netplay_local_pad_hooks().empty() ||
+        !game_netplay_hooks_enabled())
+        return;
+    for (PSXGameNetplayLocalPadCallback hook : game_netplay_local_pad_hooks())
+        hook(seat, sim_tick, buttons);
+}
+
+/* Host-only netplay start options (psx_game_register_netplay_start_options). */
+namespace {
+struct GameNetplayStartOptions {
+    const char* title = nullptr;
+    const char* labels[8] = {};
+    int count = 0;
+    int value = -1;   /* -1 = not chosen yet: PSX_NETPLAY_START_OPTION or 0 */
+};
+GameNetplayStartOptions& game_netplay_start_options() {
+    static GameNetplayStartOptions value;
+    return value;
+}
+}
+
+extern "C" int psx_game_register_netplay_start_options(const char* title,
+                                                       const char* const* labels,
+                                                       int count) {
+    if (!labels || count < 1 || count > 8) return 0;
+    for (int i = 0; i < count; ++i)
+        if (!labels[i] || !*labels[i]) return 0;
+    GameNetplayStartOptions& o = game_netplay_start_options();
+    o.title = title;
+    for (int i = 0; i < count; ++i) o.labels[i] = labels[i];
+    o.count = count;
+    return 1;
+}
+
+extern "C" int psx_game_netplay_start_option(void) {
+    GameNetplayStartOptions& o = game_netplay_start_options();
+    if (o.count <= 0) return 0;
+    if (o.value < 0) {
+        o.value = 0;
+        if (const char* e = std::getenv("PSX_NETPLAY_START_OPTION")) {
+            const int v = std::atoi(e);
+            if (v >= 0 && v < o.count) o.value = v;
+        }
+    }
+    return o.value;
+}
+
+extern "C" const char* mod_runtime_netplay_start_option_title(void) {
+    return game_netplay_start_options().title;
+}
+
+extern "C" int mod_runtime_netplay_start_option_count(void) {
+    return game_netplay_start_options().count;
+}
+
+extern "C" const char* mod_runtime_netplay_start_option_label(int index) {
+    const GameNetplayStartOptions& o = game_netplay_start_options();
+    return index >= 0 && index < o.count ? o.labels[index] : nullptr;
+}
+
+extern "C" int mod_runtime_netplay_start_option_set(int value) {
+    GameNetplayStartOptions& o = game_netplay_start_options();
+    if (value < 0 || value >= o.count) return 0;
+    o.value = value;
+    return 1;
+}
+
 extern "C" void mod_runtime_on_vblank(void) {
     using namespace PSXRecompV4;
     ++g_mod_vblanks;
+    if (!game_netplay_vblank_hooks().empty() && game_netplay_hooks_enabled())
+        for (PSXModVBlankCallback hook : game_netplay_vblank_hooks()) hook();
     RuntimeMods& s = state();
     /* An own-view plan never touches the shared simulation. */
     if (!s.initialized || !s.plan.ok || s.netplay_view_plan) return;

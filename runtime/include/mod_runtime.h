@@ -144,6 +144,15 @@ void mod_runtime_note_vsync_forced_off(void);
 /* NULL on success; a non-NULL arming failure requires refusing this launch. */
 const char* mod_runtime_activation_error(void);
 void mod_runtime_on_vblank(void);
+/* Netplay local-pad sample: runs the game's psx_game_register_netplay_local_pad
+ * callbacks on this player's own pad before staging. */
+void mod_runtime_netplay_local_pad(uint32_t seat, uint32_t sim_tick, uint16_t *buttons);
+/* Host room start options (psx_game_register_netplay_start_options), for the
+ * launcher's session selector. count 0 = none registered. */
+const char *mod_runtime_netplay_start_option_title(void);
+int mod_runtime_netplay_start_option_count(void);
+const char *mod_runtime_netplay_start_option_label(int index);
+int mod_runtime_netplay_start_option_set(int value);
 /* Host VBlank query for the active title's optional disc-request provider. */
 int mod_runtime_disc_request(int *ready);
 /* Host-side disc reads for plugins (psx_mod_read_disc_file and friends) follow

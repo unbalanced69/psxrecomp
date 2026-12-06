@@ -7917,6 +7917,13 @@ static void netplay_barrier_admit(int override) {
             } else {
                 capture_local_human_pad(&local);
             }
+            if (!psx_netplay_is_spectator()) {
+                const int seat = psx_netplay_local_slot();
+                if (seat >= 0)
+                    mod_runtime_netplay_local_pad((uint32_t)seat,
+                                                  psx_netplay_sim_tick(),
+                                                  &local.buttons);
+            }
             netplay_transform_local_pad(&local, override >= 0);
             psx_netplay_stage_local(&local);
         } else if (psx_start_bisect_spin_log() && !g_headless) {
@@ -15888,6 +15895,29 @@ namespace {
         return 1;
     }
 #endif
+    /* Host-only start options the title registered
+     * (psx_game_register_netplay_start_options), shown as the room's session
+     * selector. Host-local: a guest sees the default and cannot change it;
+     * only the host's own pad acts on the choice, and every peer receives
+     * that pad, so nothing else needs to travel. */
+    int ae_np_start_option_count(void*) {
+        return mod_runtime_netplay_start_option_count();
+    }
+    const char* ae_np_start_option_label(void*, int index, int* value) {
+        if (value) *value = index;
+        return mod_runtime_netplay_start_option_label(index);
+    }
+    int ae_np_start_option_get(void*) {
+        if (g_lnch_joined_lan) return 0;
+        return psx_game_netplay_start_option();
+    }
+    int ae_np_start_option_set(void*, int value) {
+        if (g_lnch_joined_lan) return -1;
+        return mod_runtime_netplay_start_option_set(value) ? 0 : -1;
+    }
+    const char* ae_np_start_option_title(void*) {
+        return mod_runtime_netplay_start_option_title();
+    }
     int ae_np_relay_via_ice_get(void*) {
         if (g_lnch_hosting_lan || g_lnch_joined_lan || !psx_lobby_ice_available()) return 0;
         if (psx_lobby_in_lobby()) {
@@ -18453,6 +18483,15 @@ namespace {
 #if defined(RECOMP_LAUNCHER_HAS_HOST_RELAY_ICE)
         g_lnch_netplay_callbacks.relay_via_ice_get = ae_np_relay_via_ice_get;
         g_lnch_netplay_callbacks.relay_via_ice_set = ae_np_relay_via_ice_set;
+#endif
+#if defined(RECOMP_LAUNCHER_HAS_SESSION_VARIANT)
+        if (mod_runtime_netplay_start_option_count() > 0) {
+            g_lnch_netplay_callbacks.session_variant_count = ae_np_start_option_count;
+            g_lnch_netplay_callbacks.session_variant_label = ae_np_start_option_label;
+            g_lnch_netplay_callbacks.session_variant_get = ae_np_start_option_get;
+            g_lnch_netplay_callbacks.session_variant_set = ae_np_start_option_set;
+            g_lnch_netplay_callbacks.session_variant_title = ae_np_start_option_title;
+        }
 #endif
         g_lnch_netplay_callbacks.memcard_offer_set = ae_np_memcard_offer_set;
         g_lnch_netplay_callbacks.guest_memcard_get = ae_np_guest_memcard_get;
