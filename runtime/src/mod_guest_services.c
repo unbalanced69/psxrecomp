@@ -154,6 +154,11 @@ int psx_mod_host_write_ram(uint32_t address, const void* data, uint32_t bytes) {
 #define SPU_TRANSFER_ADDR 0x1F801DA6u
 #define SPU_CONTROL 0x1F801DAAu
 
+/* Host output only (spu_set_output_enhance): no guest state changes, so it
+ * may be called from any plugin hook, including activation. */
+void psx_mod_set_audio_output_enhance(int headroom,int cubic) {
+    spu_set_output_enhance(headroom,cubic);
+}
 int psx_mod_spu_sample_bank(uint32_t bank,const void *adpcm,uint32_t bytes) {
     if (psx_mod_host_output_scope()) return 0;
     return spu_register_sample_bank(bank,adpcm,bytes);

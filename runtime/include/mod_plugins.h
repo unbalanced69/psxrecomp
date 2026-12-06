@@ -333,6 +333,12 @@ int psx_mod_spu_upload(uint32_t spu_address, uint32_t guest_source,
  * into or expand the 512 KiB hardware RAM. Bind before the original driver
  * queues a voice; the bank is latched when its next KEYON reaches the SPU. */
 int psx_mod_spu_sample_bank(uint32_t bank, const void *adpcm, uint32_t bytes);
+/* Cleaner audio output, host side only (SPU state, capture buffers and
+ * reverb stay hardware-exact). headroom: mix without the 16-bit bus
+ * saturation and limit peaks instead of flat-topping them. cubic: cubic
+ * instead of Gaussian interpolation for the dry voice output. 0, 0 = the
+ * hardware mix (default). */
+void psx_mod_set_audio_output_enhance(int headroom, int cubic);
 /* Immutable banks prepared before hardware init must bind after this changes. */
 uint32_t psx_mod_spu_sample_bank_epoch(void);
 int psx_mod_spu_bind_voice_bank(unsigned voice, uint32_t bank);

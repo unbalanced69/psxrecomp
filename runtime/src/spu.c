@@ -339,6 +339,90 @@ static inline int16_t clamp16(int32_t v) {
     return (int16_t)v;
 }
 
+/* ---- Output-only enhancement (title mods; spu_set_output_enhance) ----------
+ * Both stages change only the PCM handed to the host. Capture buffers, the
+ * reverb send/work area, pitch modulation, IRQs and every register keep the
+ * hardware values, so guest-visible state (saves, netplay digests) is
+ * unchanged. Default off: the mix below is byte-identical to the model.
+ *
+ * headroom: the hardware saturates the summed bus at 16 bits before main
+ *   volume, so loud CD music plus effects flat-tops (audible crackle). With
+ *   headroom the sum stays 32-bit through main volume and a stereo-linked
+ *   look-ahead peak limiter (1.45 ms, 0.5 ms attack, 0.2 s release,
+ *   ceiling 30000) brings it back into 16 bits without clipping.
+ * cubic: the dry output uses a Catmull-Rom cubic over the same four decoded
+ *   samples the 4-tap Gaussian reads (same latency), which keeps the treble
+ *   the Gaussian rolls off. */
+static int s_out_headroom = 0;
+static int s_out_cubic = 0;
+static int16_t s_alt_sample = 0;   /* last voice_next_sample's dry-output twin */
+#define SPU_LIM_LOOK 64             /* look-ahead samples (1.45 ms) */
+#define SPU_LIM_CEIL 30000.0f
+#define SPU_LIM_ATT  0.0444f          /* 1 - exp(-1 / (0.5 ms * 44100 Hz)) */
+#define SPU_LIM_REL  0.99989f         /* exp(-1 / (0.2 s * 44100 Hz)) */
+static float s_lim_buf[SPU_LIM_LOOK][2];
+static float s_lim_need[SPU_LIM_LOOK]; /* gain each queued frame requires */
+static int   s_lim_pos = 0;
+static float s_lim_gain = 1.0f;
+static void spu_limiter_reset(void) {
+    memset(s_lim_buf, 0, sizeof s_lim_buf);
+    for (int i = 0; i < SPU_LIM_LOOK; ++i) s_lim_need[i] = 1.0f;
+    s_lim_pos = 0;
+    s_lim_gain = 1.0f;
+}
+
+void spu_set_output_enhance(int headroom, int cubic) {
+    s_out_headroom = headroom ? 1 : 0;
+    s_out_cubic = cubic ? 1 : 0;
+    spu_limiter_reset();
+}
+int spu_output_enhanced(void) { return s_out_headroom || s_out_cubic; }
+
+static int16_t spu_cubic_interpolate(const int16_t previous[3],
+                                     const int16_t samples[28],
+                                     int sample_index, uint32_t phase) {
+    float p[4];
+    for (int tap = 0; tap < 4; ++tap) {
+        const int offset = sample_index - 3 + tap;
+        p[tap] = (float)(offset >= 0 ? samples[offset] : previous[3 + offset]);
+    }
+    const float t = (float)(phase & 0xFFFu) * (1.0f / 4096.0f);
+    const float a0 = -0.5f * p[0] + 1.5f * p[1] - 1.5f * p[2] + 0.5f * p[3];
+    const float a1 = p[0] - 2.5f * p[1] + 2.0f * p[2] - 0.5f * p[3];
+    const float a2 = -0.5f * p[0] + 0.5f * p[2];
+    float v = ((a0 * t + a1) * t + a2) * t + p[1];
+    if (v > 32767.0f) v = 32767.0f; else if (v < -32768.0f) v = -32768.0f;
+    return (int16_t)v;
+}
+
+/* Main volume + look-ahead peak limiter for one frame of the unsaturated
+ * bus. Output is delayed SPU_LIM_LOOK frames; the gain glides (0.5 ms
+ * attack) to what the loudest queued frame needs before that frame leaves,
+ * then recovers over ~0.2 s, so peaks are levelled, never flat-topped. */
+static void spu_headroom_out(int32_t* mix_l, int32_t* mix_r,
+                             int16_t main_l, int16_t main_r) {
+    const float l = (float)*mix_l * (float)main_l * (1.0f / 32768.0f);
+    const float r = (float)*mix_r * (float)main_r * (1.0f / 32768.0f);
+    const float al = l < 0.0f ? -l : l, ar = r < 0.0f ? -r : r;
+    const float pk = al > ar ? al : ar;
+    const float out_l = s_lim_buf[s_lim_pos][0];
+    const float out_r = s_lim_buf[s_lim_pos][1];
+    s_lim_buf[s_lim_pos][0] = l;
+    s_lim_buf[s_lim_pos][1] = r;
+    s_lim_need[s_lim_pos] = pk > SPU_LIM_CEIL ? SPU_LIM_CEIL / pk : 1.0f;
+    s_lim_pos = (s_lim_pos + 1) % SPU_LIM_LOOK;
+    float need = 1.0f;
+    for (int i = 0; i < SPU_LIM_LOOK; ++i)
+        if (s_lim_need[i] < need) need = s_lim_need[i];
+    if (need < s_lim_gain) s_lim_gain += (need - s_lim_gain) * SPU_LIM_ATT;
+    else s_lim_gain = need + (s_lim_gain - need) * SPU_LIM_REL;
+    float ol = out_l * s_lim_gain, orr = out_r * s_lim_gain;
+    if (ol > 32767.0f) ol = 32767.0f; else if (ol < -32768.0f) ol = -32768.0f;
+    if (orr > 32767.0f) orr = 32767.0f; else if (orr < -32768.0f) orr = -32768.0f;
+    *mix_l = (int32_t)(ol >= 0.0f ? ol + 0.5f : ol - 0.5f);
+    *mix_r = (int32_t)(orr >= 0.0f ? orr + 0.5f : orr - 0.5f);
+}
+
 static inline int32_t abs32(int32_t v) {
     return v < 0 ? -v : v;
 }
@@ -973,6 +1057,7 @@ static int16_t voice_next_sample(int idx, int16_t previous_sample) {
      * decoding/address advance, ENDX latching, pitch stepping, the ADSR
      * envelope and the volume stages — behaves exactly as for ADPCM. */
     int16_t raw_s = 0;
+    int adpcm_s = 0;
     uint32_t non_mask = (uint32_t)spu_regs[reg_index(0x1F801D94u)]
                       | ((uint32_t)spu_regs[reg_index(0x1F801D96u)] << 16);
     if (!audible) {
@@ -985,11 +1070,21 @@ static int16_t voice_next_sample(int idx, int16_t previous_sample) {
                                          v->samples,
                                          v->sample_idx,
                                          v->phase);
+        adpcm_s = 1;
     }
     /* Apply envelope (0..0x7FFF as a 15-bit gain). */
     int32_t shaped = ((int32_t)raw_s * (int32_t)v->env_level) >> 15;
     if (shaped > 32767)  shaped = 32767;
     if (shaped < -32768) shaped = -32768;
+    s_alt_sample = (int16_t)shaped;
+    if (s_out_cubic && adpcm_s) {
+        int32_t alt = ((int32_t)spu_cubic_interpolate(v->previous_samples,
+                                                      v->samples,
+                                                      v->sample_idx,
+                                                      v->phase) *
+                       (int32_t)v->env_level) >> 15;
+        s_alt_sample = clamp16(alt);
+    }
 
     /* Shadow tap: record the four decoded samples bracketing the current
      * sample position + the fractional phase + envelope, BEFORE the phase
@@ -1336,10 +1431,14 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
                 mix_r += wet_r;
             }
 
-            mix_l = clamp16(mix_l);
-            mix_r = clamp16(mix_r);
-            mix_l = ((int32_t)mix_l * main_l) >> 15;
-            mix_r = ((int32_t)mix_r * main_r) >> 15;
+            if (s_out_headroom) {
+                spu_headroom_out(&mix_l, &mix_r, main_l, main_r);
+            } else {
+                mix_l = clamp16(mix_l);
+                mix_r = clamp16(mix_r);
+                mix_l = ((int32_t)mix_l * main_l) >> 15;
+                mix_r = ((int32_t)mix_r * main_r) >> 15;
+            }
 
             out_stereo[f * 2 + 0] = clamp16(mix_l);
             out_stereo[f * 2 + 1] = clamp16(mix_r);
@@ -1352,7 +1451,7 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
         render_frames += (uint64_t)frames;
         last_peak = block_peak;
         if (block_peak > peak) peak = block_peak;
-        spu_shadow_process(out_stereo, frames);
+        if (!spu_output_enhanced()) spu_shadow_process(out_stereo, frames);
         if (pcm_overlay) pcm_overlay(out_stereo, (uint32_t)frames);
         audio_trace_pcm(AUDIO_TAP_SPU_OUT, out_stereo, frames);
         return;
@@ -1407,11 +1506,18 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
                         t->vol_l = (int16_t)(vl >> 1);
                         t->vol_r = (int16_t)(vr >> 1);
                     }
-                    if (!s) continue;
+                    if (!s && !(s_out_cubic && s_alt_sample)) continue;
                     int32_t cl = ((int32_t)s * vl) >> 15;
                     int32_t cr = ((int32_t)s * vr) >> 15;
-                    voice_l += cl;
-                    voice_r += cr;
+                    if (s_out_cubic) {
+                        /* Dry output only; the reverb send below and the
+                         * voice 1/3 capture keep the hardware sample. */
+                        voice_l += ((int32_t)s_alt_sample * vl) >> 15;
+                        voice_r += ((int32_t)s_alt_sample * vr) >> 15;
+                    } else {
+                        voice_l += cl;
+                        voice_r += cr;
+                    }
                     /* Per-voice reverb send: EON voices feed the reverb input
                      * bus with their post-envelope, post-voice-volume output. */
                     if (v<SPU_VOICE_COUNT?(eon & (1u << v)):
@@ -1505,10 +1611,14 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
 
             /* The 16-bit mix bus saturates BEFORE the main volume applies
              * (documented mixer order: sum -> saturate -> main volume). */
-            mix_l = clamp16(mix_l);
-            mix_r = clamp16(mix_r);
-            mix_l = ((int32_t)mix_l * main_l) >> 15;
-            mix_r = ((int32_t)mix_r * main_r) >> 15;
+            if (s_out_headroom) {
+                spu_headroom_out(&mix_l, &mix_r, main_l, main_r);
+            } else {
+                mix_l = clamp16(mix_l);
+                mix_r = clamp16(mix_r);
+                mix_l = ((int32_t)mix_l * main_l) >> 15;
+                mix_r = ((int32_t)mix_r * main_r) >> 15;
+            }
         }
 
         out_stereo[f * 2 + 0] = clamp16(mix_l);
@@ -1548,7 +1658,7 @@ static void spu_render_block(int16_t* out_stereo, int frames) {
      * tap, verify against the canon mix in `out_stereo`, and substitute only
      * while proven. No-op (byte-identical) when disabled. The canon mix above
      * stays the authoritative output AND the verify oracle. */
-    spu_shadow_process(out_stereo, frames);
+    if (!spu_output_enhanced()) spu_shadow_process(out_stereo, frames);
     if (pcm_overlay) pcm_overlay(out_stereo, (uint32_t)frames);
 
     /* T1 tap: the SPU's final output block as handed to the host layer

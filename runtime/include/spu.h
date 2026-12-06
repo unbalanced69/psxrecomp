@@ -226,6 +226,12 @@ uint32_t spu_snapshot_bytes(void);
 int      spu_snapshot_len_ok(uint32_t len);
 /* Optional host-owned implementation, not serialized. The caller owns any
  * mutable playback state and restores it with its guest snapshot. */
+/* Output-only enhancement for title mods (default off = hardware mix):
+ * headroom = unsaturated bus + peak limiter instead of 16-bit flat-topping;
+ * cubic = cubic interpolation for the dry output. Guest-visible SPU state is
+ * unchanged either way. Disables the float shadow while either is on. */
+void spu_set_output_enhance(int headroom, int cubic);
+int spu_output_enhanced(void);
 void spu_set_pcm_overlay(void (*callback)(int16_t* stereo, uint32_t frames));
 void     spu_snapshot_write(uint8_t *p);
 int      spu_snapshot_read(const uint8_t *p, uint32_t len);
