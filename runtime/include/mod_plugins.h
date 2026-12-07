@@ -266,6 +266,20 @@ int psx_mod_disc_file_extent(const char* path, uint32_t* lba, uint32_t* size);
  * Host presentation only, never guest state. Emulation thread. */
 int  psx_mod_xa_played(uint32_t* lba, uint8_t* file, uint8_t* channel, uint64_t* seq);
 void psx_mod_set_caption(const char* text);
+/* Replace one XA-ADPCM sector's conversion to the SPU's 44.1 kHz CD-audio
+ * input (better resampling, cleaned audio). The hook gets the sector's LBA,
+ * XA file, channel and coding byte, fresh = 1 on the first sector after a
+ * stream switch, and native_frames decoded interleaved L/R frames at the
+ * sector's rate (mono duplicated). It returns the 44.1 kHz stereo frames it
+ * wrote to out_stereo (<= max_frames, keep the stock count: 4704 per 37.8 kHz
+ * sector, 9408 per 18.9 kHz sector, or the stream drifts), or < 0 to let the
+ * stock path run. CD decode volume is applied afterwards. Host audio only,
+ * never guest state. NULL removes it. Emulation thread. */
+typedef int (*PSXModXAPcmHook)(uint32_t lba, uint8_t file, uint8_t channel,
+                               uint8_t coding, int fresh,
+                               const int16_t* native_stereo, int native_frames,
+                               int16_t* out_stereo, int max_frames);
+void psx_mod_set_xa_pcm_hook(PSXModXAPcmHook hook);
 /* Experimental retained-texture service (currently OpenGL only). IDs are
  * nonzero, stable game-owned identities, NOT GL names. Banks are immutable
  * 16-bit PS1 texels/indices with a caller-selected row pitch (width).

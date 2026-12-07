@@ -198,6 +198,7 @@ static int last_sector_lba;
 static int      xa_played_lba = -1;
 static uint8_t  xa_played_file, xa_played_channel;
 static uint64_t xa_played_seq;
+static CDROMXAPcmHook xa_pcm_hook;
 /* Set from a read's seek until its first sector arrives: the last sector's header
  * no longer says where the drive is, so GetlocL has nothing to report (PSX-SPX
  * cdromdrive, "GetlocL - Command 10h": it fails in the Seek phase "shortly after a
@@ -376,6 +377,7 @@ int cdrom_get_xa_played(int *lba, int *file, int *channel, uint64_t *seq) {
     if (seq) *seq = xa_played_seq;
     return xa_played_seq != 0;
 }
+void cdrom_set_xa_pcm_hook(CDROMXAPcmHook hook) { xa_pcm_hook = hook; }
 uint64_t cdrom_get_stream_generation(void) { return s_stream_generation; }
 /* SetLoc is already reset and serialized with the controller. A second host
  * copy would retain the newer movie after loading an earlier CD snapshot. */
@@ -1452,6 +1454,7 @@ static int maybe_deliver_xa_audio(const uint8_t* raw_data, int lba,
         return 0;
     }
 
+    int fresh = 0;
     if (!xa_stream_active ||
         xa_stream_file != file ||
         xa_stream_channel != channel ||
@@ -1461,6 +1464,7 @@ static int maybe_deliver_xa_audio(const uint8_t* raw_data, int lba,
         xa_stream_channel = channel;
         xa_stream_coding = coding;
         xa_stream_active = 1;
+        fresh = 1;
     }
 
     int16_t native[XA_NATIVE_FRAMES * 2];
@@ -1469,7 +1473,12 @@ static int maybe_deliver_xa_audio(const uint8_t* raw_data, int lba,
         ? xa_decode_sector_4bit_stereo(raw_data + XA_DATA_OFFSET, native)
         : xa_decode_sector_4bit_mono(raw_data + XA_DATA_OFFSET, native);
     xa_zero_scan(native, native_frames, lba, 0);
-    int out_frames = xa_resample_to_44100(native, native_frames, sample_rate,
+    int out_frames = xa_pcm_hook
+        ? xa_pcm_hook((uint32_t)lba, file, channel, coding, fresh,
+                      native, native_frames, pcm_44100, XA_MAX_44100_FRAMES)
+        : -1;
+    if (out_frames < 0 || out_frames > XA_MAX_44100_FRAMES)
+        out_frames = xa_resample_to_44100(native, native_frames, sample_rate,
                                           pcm_44100, XA_MAX_44100_FRAMES);
     /* Volume is applied after resampling, per PS1 hardware tests (Beetle
      * cdc.cpp GetCDAudio comment). */

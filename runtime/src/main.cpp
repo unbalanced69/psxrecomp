@@ -1891,6 +1891,7 @@ static void reset_mod_owned_presentation(void) {
     /* Projection recovery and its clipping belong to this session's mod. */
     psx_mod_set_native_wide_projection_correction(0);
     psx_mod_set_retained_scene_predicate(nullptr);
+    psx_mod_set_xa_pcm_hook(nullptr);   /* XA audio replacement is per session too */
     psx_mod_set_adaptive_backdrop_preload(0);
     (void)psx_mod_set_draw_distance_clamp(0);
     psx_mod_immediate_reset();  /* [[mod_immediate.sites]] selectors */

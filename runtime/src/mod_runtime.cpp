@@ -3605,6 +3605,9 @@ extern "C" int psx_mod_read_disc_file(const char* path, void* buffer,
 
 extern "C" int cdrom_get_xa_played(int* lba, int* file, int* channel, uint64_t* seq);
 extern "C" void host_osd_set_caption(const char* text);
+typedef int (*CDROMXAPcmHook)(uint32_t, uint8_t, uint8_t, uint8_t, int,
+                              const int16_t*, int, int16_t*, int);
+extern "C" void cdrom_set_xa_pcm_hook(CDROMXAPcmHook hook);
 
 extern "C" int psx_mod_xa_played(uint32_t* lba, uint8_t* file, uint8_t* channel,
                                  uint64_t* seq) {
@@ -3620,6 +3623,10 @@ extern "C" int psx_mod_xa_played(uint32_t* lba, uint8_t* file, uint8_t* channel,
 
 extern "C" void psx_mod_set_caption(const char* text) {
     host_osd_set_caption(text);
+}
+
+extern "C" void psx_mod_set_xa_pcm_hook(PSXModXAPcmHook hook) {
+    cdrom_set_xa_pcm_hook(reinterpret_cast<CDROMXAPcmHook>(hook));
 }
 
 extern "C" int psx_mod_disc_file_extent(const char* path, uint32_t* lba,

@@ -84,6 +84,20 @@ int cdrom_get_delivered_lba(void);
  * channel, and a count of such sectors since boot (moves only while XA audio
  * plays). Returns 0 before the first one. Presentation only (captions). */
 int cdrom_get_xa_played(int *lba, int *file, int *channel, uint64_t *seq);
+/* Optional replacement for one XA-ADPCM sector's conversion to the SPU's
+ * 44.1 kHz CD-audio input (enhancement mods: better resampling, cleaned
+ * audio). Called after ADPCM decode with the sector's LBA, XA file, channel
+ * and coding byte; fresh = 1 on the first sector after the decoder reset
+ * (stream switch). native_stereo holds native_frames interleaved L/R frames
+ * at the sector's rate (mono duplicated). Returns the number of 44.1 kHz
+ * stereo frames written to out_stereo (<= max_frames), or < 0 to decline
+ * (the stock path runs). The decode-volume matrix is applied afterwards
+ * either way. NULL removes it. Emulation thread. */
+typedef int (*CDROMXAPcmHook)(uint32_t lba, uint8_t file, uint8_t channel,
+                              uint8_t coding, int fresh,
+                              const int16_t *native_stereo, int native_frames,
+                              int16_t *out_stereo, int max_frames);
+void cdrom_set_xa_pcm_hook(CDROMXAPcmHook hook);
 /* Presentation-only stream identity. Advances on a successful SetLoc or
  * seek, independent of host time; not part of emulated controller state. */
 uint64_t cdrom_get_stream_generation(void);
