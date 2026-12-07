@@ -320,6 +320,13 @@ typedef struct CDROMSectorDelivery {
 
 static int32_t xa_hist_l[2];
 static int32_t xa_hist_r[2];
+/* XA zigzag interpolator state (see xa_zigzag_resample): the last 32 decoded
+ * samples per channel, the next ring slot, and the 1/7 phase. It runs
+ * continuously across sectors and resets with the ADPCM decoder, as Beetle's
+ * ADPCM_ResampBuf / ADPCM_ResampCurPos / ADPCM_ResampCurPhase do. */
+static int16_t xa_resamp_ring[2][32];
+static uint8_t xa_resamp_pos;
+static uint8_t xa_resamp_phase;
 static uint8_t xa_stream_file;
 static uint8_t xa_stream_channel;
 static uint8_t xa_stream_coding;
@@ -1261,9 +1268,16 @@ static int16_t clamp16_cd(int32_t v) {
     return (int16_t)v;
 }
 
+static void xa_resamp_reset(void) {
+    memset(xa_resamp_ring, 0, sizeof xa_resamp_ring);
+    xa_resamp_pos = 0;
+    xa_resamp_phase = 0;
+}
+
 static void xa_reset_decode(void) {
     xa_hist_l[0] = xa_hist_l[1] = 0;
     xa_hist_r[0] = xa_hist_r[1] = 0;
+    xa_resamp_reset();
     xa_stream_file = 0xFF;
     xa_stream_channel = 0xFF;
     xa_stream_coding = 0xFF;
@@ -1379,31 +1393,57 @@ static int xa_decode_sector_4bit_mono(const uint8_t* data, int16_t* out) {
     return pair;
 }
 
-static int xa_resample_to_44100(const int16_t* in, int in_frames,
-                                int sample_rate, int16_t* out, int max_frames) {
-    if (!in || !out || in_frames <= 0 || sample_rate <= 0 || max_frames <= 0) return 0;
-    int out_frames = 0;
-    int in_pos = 0;
-    int phase = 0;
+/* The CD controller's XA-ADPCM -> 44.1 kHz conversion: the "zigzag"
+ * interpolation filter (psx-spx cdromdrive, "CDROM XA Audio ADPCM
+ * Compression", ZigZagInterpolate and Table1..7). Output runs at 44.1 kHz.
+ * Each output sample is a 25-tap FIR over the 25 most recent decoded samples
+ * using one of 7 phase tables (1.15 fixed point, >> 15, saturated); the phase
+ * then advances by 6 (37.8 kHz = 44.1 * 6/7) or 3 (18.9 kHz = 44.1 * 3/7)
+ * and, each time it passes 7, one decoded sample enters the 32-entry ring.
+ * Coefficients, tap order and the per-output step are Beetle PSX's
+ * (mednafen/psx/cdc.c: CDADPCMImpulse, PS_CDC_GetCDAudio), whose tables are
+ * psx-spx's with the zero taps dropped.
+ *
+ * Ring and phase carry across sectors. One sector consumes all of its decoded
+ * frames: N frames at step s take exactly 7N/s outputs (integer for every XA
+ * sector size), so a stream that starts at phase 0 returns to phase 0 at each
+ * sector end, and the per-sector counts are 2352/4704/4704/9408 for
+ * 37.8 stereo/37.8 mono/18.9 stereo/18.9 mono. The decode-volume matrix is
+ * applied to the result, after the filter, as on hardware. */
+static const int16_t xa_zigzag_table[7][25] = {
+    {     0,    -5,    17,   -35,    70,   -23,   -68,   347,  -839,  2062, -4681, 15367, 21472, -5882,  2810, -1352,   635,  -235,    26,    43,   -35,    16,    -8,     2,     0 },
+    {     0,    -2,    10,   -34,    65,   -84,    52,     9,  -266,  1024, -2680,  9036, 26516, -6016,  3021, -1571,   848,  -365,   107,    10,   -16,    17,    -8,     3,    -1 },
+    {    -2,     0,     3,   -19,    60,   -75,   162,  -227,   306,   -67,  -615,  3229, 29883, -4532,  2488, -1471,   882,  -424,   166,   -27,     5,     6,    -8,     3,    -1 },
+    {    -1,     3,    -2,    -5,    31,   -74,   179,  -402,   689,  -926,  1272, -1446, 31033, -1446,  1272,  -926,   689,  -402,   179,   -74,    31,    -5,    -2,     3,    -1 },
+    {    -1,     3,    -8,     6,     5,   -27,   166,  -424,   882, -1471,  2488, -4532, 29883,  3229,  -615,   -67,   306,  -227,   162,   -75,    60,   -19,     3,     0,    -2 },
+    {    -1,     3,    -8,    17,   -16,    10,   107,  -365,   848, -1571,  3021, -6016, 26516,  9036, -2680,  1024,  -266,     9,    52,   -84,    65,   -34,    10,    -2,     0 },
+    {     0,     2,    -8,    16,   -35,    43,    26,  -235,   635, -1352,  2810, -5882, 21472, 15367, -4681,  2062,  -839,   347,   -68,   -23,    70,   -35,    17,    -5,     0 },
+};
 
-    while (in_pos < in_frames && out_frames < max_frames) {
-        int next_pos = (in_pos + 1 < in_frames) ? in_pos + 1 : in_pos;
-        int32_t cur_l = in[in_pos * 2 + 0];
-        int32_t cur_r = in[in_pos * 2 + 1];
-        int32_t next_l = in[next_pos * 2 + 0];
-        int32_t next_r = in[next_pos * 2 + 1];
-        out[out_frames * 2 + 0] = (int16_t)(cur_l + ((next_l - cur_l) * phase) / 44100);
-        out[out_frames * 2 + 1] = (int16_t)(cur_r + ((next_r - cur_r) * phase) / 44100);
-        out_frames++;
-
-        phase += sample_rate;
-        while (phase >= 44100) {
-            phase -= 44100;
-            in_pos++;
+static int xa_zigzag_resample(const int16_t* in, int in_frames, int step,
+                              int16_t* out, int max_frames) {
+    int consumed = 0, n = 0;
+    while (consumed < in_frames && n < max_frames) {
+        const int16_t *imp = xa_zigzag_table[xa_resamp_phase];
+        for (int ch = 0; ch < 2; ch++) {
+            const int16_t *ring = xa_resamp_ring[ch];
+            int32_t acc = 0;
+            /* Taps 0..24 = ring slots pos-25 .. pos-1, oldest first. */
+            for (int s = 0; s < 25; s++)
+                acc += imp[s] * ring[(xa_resamp_pos + 7 + s) & 31];
+            out[n * 2 + ch] = clamp16_cd(acc >> 15);
+        }
+        n++;
+        xa_resamp_phase = (uint8_t)(xa_resamp_phase + step);
+        if (xa_resamp_phase >= 7) {
+            xa_resamp_phase -= 7;
+            xa_resamp_ring[0][xa_resamp_pos] = in[consumed * 2 + 0];
+            xa_resamp_ring[1][xa_resamp_pos] = in[consumed * 2 + 1];
+            xa_resamp_pos = (uint8_t)((xa_resamp_pos + 1) & 31);
+            consumed++;
         }
     }
-
-    return out_frames;
+    return n;
 }
 
 /* Always-on XA zero-run scanner (audio_trace event ring). Decoded XA music
@@ -1478,8 +1518,13 @@ static int maybe_deliver_xa_audio(const uint8_t* raw_data, int lba,
                       native, native_frames, pcm_44100, XA_MAX_44100_FRAMES)
         : -1;
     if (out_frames < 0 || out_frames > XA_MAX_44100_FRAMES)
-        out_frames = xa_resample_to_44100(native, native_frames, sample_rate,
-                                          pcm_44100, XA_MAX_44100_FRAMES);
+        out_frames = xa_zigzag_resample(native, native_frames,
+                                        sample_rate == 37800 ? 6 : 3,
+                                        pcm_44100, XA_MAX_44100_FRAMES);
+    else
+        /* The mod converted this sector, so the stock filter's history no
+         * longer precedes the next sector it may be handed. */
+        xa_resamp_reset();
     /* Volume is applied after resampling, per PS1 hardware tests (Beetle
      * cdc.cpp GetCDAudio comment). */
     cd_apply_decode_volume(pcm_44100, out_frames);
@@ -3861,6 +3906,15 @@ static int cdrom_snap_emit(PstW *w, int extended) {
                     WU(0x36464443u);
                     WI(queued_release_due
                        ? cycles_until_due(queued_release_due) + 1 : 0);
+                    if (extended >= 5) {
+                        /* CDF7: the XA zigzag interpolator's ring and
+                         * phase, so XA resumes without a filter restart. */
+                        WU(0x37464443u);
+                        for (int ch = 0; ch < 2; ch++)
+                            for (int k = 0; k < 32; k++)
+                                if (!pst_w_i16(w, xa_resamp_ring[ch][k])) return 0;
+                        W8(xa_resamp_pos); W8(xa_resamp_phase);
+                    }
                 }
             }
         }
@@ -3950,6 +4004,16 @@ static int cdrom_snap_parse(PstR *r, int extended) {
                     RI(i);
                     queued_release_due =
                         i > 0 ? psx_cycle_count + (uint32_t)(i - 1) : 0;
+                    if (extended >= 5) {
+                        RU(u); /* validated CDF7 marker */
+                        for (int ch = 0; ch < 2; ch++)
+                            for (int k = 0; k < 32; k++)
+                                if (!pst_r_i16(r, &xa_resamp_ring[ch][k])) return 0;
+                        R8(xa_resamp_pos); R8(xa_resamp_phase);
+                    } else {
+                        /* Older state: restart the filter from silence. */
+                        xa_resamp_reset();
+                    }
                 }
             }
         }
@@ -3971,6 +4035,7 @@ static int cdrom_snap_parse(PstR *r, int extended) {
 #define CDROM_SNAP_CDF4_BYTES 6u
 #define CDROM_SNAP_CDF5_BYTES (4u + sizeof cd_pending_vol + sizeof cd_decode_vol)
 #define CDROM_SNAP_CDF6_BYTES 8u
+#define CDROM_SNAP_CDF7_BYTES (4u + sizeof xa_resamp_ring + 2u)
 
 static uint32_t cdrom_snapshot_legacy_bytes(void) {
     PstW w;
@@ -3984,9 +4049,10 @@ int cdrom_snapshot_validate(const uint8_t *p, uint32_t len) {
     const uint32_t current = cdrom_snapshot_bytes();
     if (!p) return 0;
     if (len == legacy) return 1;
-    /* CDF6, CDF5, CDF4 or CDF2. */
-    const uint32_t cdf5 = current - CDROM_SNAP_CDF6_BYTES;
-    if (len != current && len != cdf5 && len != cdf5 - CDROM_SNAP_CDF5_BYTES &&
+    /* CDF7, CDF6, CDF5, CDF4 or CDF2. */
+    const uint32_t cdf6 = current - CDROM_SNAP_CDF7_BYTES;
+    const uint32_t cdf5 = cdf6 - CDROM_SNAP_CDF6_BYTES;
+    if (len != current && len != cdf6 && len != cdf5 && len != cdf5 - CDROM_SNAP_CDF5_BYTES &&
         len != cdf5 - CDROM_SNAP_CDF5_BYTES - CDROM_SNAP_CDF4_BYTES)
         return 0;
     PstR r;
@@ -4017,10 +4083,18 @@ int cdrom_snapshot_validate(const uint8_t *p, uint32_t len) {
             !pst_r_bytes(&r, NULL, sizeof cd_pending_vol + sizeof cd_decode_vol))
             return 0;
     }
-    if (len == current) {
+    if (len >= cdf6) {
         if (!pst_r_u32(&r, &magic) || magic != 0x36464443u ||
             !pst_r_i32(&r, &delay) || delay < 0 ||
             delay > CDROM_IRQ_PRESENT_DELAY + 1)
+            return 0;
+    }
+    if (len == current) {
+        uint8_t resamp_pos, resamp_phase;
+        if (!pst_r_u32(&r, &magic) || magic != 0x37464443u ||
+            !pst_r_bytes(&r, NULL, sizeof xa_resamp_ring) ||
+            !pst_r_u8(&r, &resamp_pos) || resamp_pos > 31 ||
+            !pst_r_u8(&r, &resamp_phase) || resamp_phase > 6)
             return 0;
     }
     return r.p == r.end;
@@ -4029,23 +4103,25 @@ int cdrom_snapshot_validate(const uint8_t *p, uint32_t len) {
 uint32_t cdrom_snapshot_bytes(void) {
     PstW w;
     pst_w_init(&w, NULL, 0);
-    (void)cdrom_snap_emit(&w, 4);
+    (void)cdrom_snap_emit(&w, 5);
     return (uint32_t)w.written;
 }
 void cdrom_snapshot_write(uint8_t *p) {
     PstW w;
     uint32_t n = cdrom_snapshot_bytes();
     pst_w_init(&w, p, n);
-    (void)cdrom_snap_emit(&w, 4);
+    (void)cdrom_snap_emit(&w, 5);
 }
 int cdrom_snapshot_read(const uint8_t *p, uint32_t len) {
     PstR r;
     if (!cdrom_snapshot_validate(p, len)) return 0;
     pst_r_init(&r, p, len);
     const uint32_t current = cdrom_snapshot_bytes();
-    const uint32_t cdf5 = current - CDROM_SNAP_CDF6_BYTES;
+    const uint32_t cdf6 = current - CDROM_SNAP_CDF7_BYTES;
+    const uint32_t cdf5 = cdf6 - CDROM_SNAP_CDF6_BYTES;
     const int extended = len == cdrom_snapshot_legacy_bytes() ? 0 :
-                         len == current ? 4 :
+                         len == current ? 5 :
+                         len == cdf6 ? 4 :
                          len == cdf5 ? 3 :
                          len == cdf5 - CDROM_SNAP_CDF5_BYTES ? 2 : 1;
     if (!cdrom_snap_parse(&r, extended))

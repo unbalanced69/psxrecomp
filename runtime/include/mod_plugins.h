@@ -271,10 +271,11 @@ void psx_mod_set_caption(const char* text);
  * XA file, channel and coding byte, fresh = 1 on the first sector after a
  * stream switch, and native_frames decoded interleaved L/R frames at the
  * sector's rate (mono duplicated). It returns the 44.1 kHz stereo frames it
- * wrote to out_stereo (<= max_frames, keep the stock count: 4704 per 37.8 kHz
- * sector, 9408 per 18.9 kHz sector, or the stream drifts), or < 0 to let the
- * stock path run. CD decode volume is applied afterwards. Host audio only,
- * never guest state. NULL removes it. Emulation thread. */
+ * wrote to out_stereo (<= max_frames, keep the stock count or the stream
+ * drifts: 2352/4704 per 37.8 kHz stereo/mono sector, 4704/9408 per 18.9 kHz
+ * stereo/mono sector), or < 0 to let the stock path run. CD decode volume
+ * is applied afterwards. Host audio only, never guest state. NULL removes
+ * it. Emulation thread. */
 typedef int (*PSXModXAPcmHook)(uint32_t lba, uint8_t file, uint8_t channel,
                                uint8_t coding, int fresh,
                                const int16_t* native_stereo, int native_frames,
