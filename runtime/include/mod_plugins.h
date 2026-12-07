@@ -687,6 +687,38 @@ int psx_mod_current_resource_bytes(const char* resource_id,
  * no host path or donor data is saved into guest RAM/savestates. */
 int psx_mod_append_disc_extent(const char* resource_id, uint64_t byte_offset,
                                uint32_t sector_count, uint32_t* first_lba);
+/* Multi-disc sets. Disc-side mod data (appended extents, in-place sector
+ * replacements, relocated directory records) belongs to one disc of the set,
+ * and the guest drive and host lookups only see the entries of the disc that
+ * is mounted, before and after a disc change. psx_mod_append_disc_extent and
+ * psx_mod_replace_disc_file register on the disc mounted at activation.
+ * `disc` is a 1-based roster index (psx_mod_disc_roster_count discs), or 0
+ * for the disc mounted now (0 is the only value in a single-image session).
+ * psx_mod_append_disc_extent_on: as psx_mod_append_disc_extent, after the end
+ * of that disc's stock image.
+ * psx_mod_replace_disc_sectors_on: serve sector_count verified 2336-byte
+ * Mode-2 sectors (XA subheader onward) in place of that disc's stock sectors
+ * from lba on. A stock sector has one owner; ranges must lie inside the stock
+ * image. Activation only, like the extent calls. */
+int psx_mod_append_disc_extent_on(int disc, const char* resource_id,
+                                  uint64_t byte_offset, uint32_t sector_count,
+                                  uint32_t* first_lba);
+int psx_mod_replace_disc_sectors_on(int disc, const char* resource_id,
+                                    uint64_t byte_offset, uint32_t lba,
+                                    uint32_t sector_count);
+/* Serve that disc's own stock sectors src_lba.. at lba.. (a file the mod moves
+ * without changing it). Inside the stock image a sector has one owner, as
+ * with replacements; from the stock end on, the range must continue the
+ * appended region exactly where the next extent would start. Raw reads carry
+ * the new position in their header; subchannel Q follows the position.
+ * Activation only. */
+int psx_mod_remap_disc_sectors_on(int disc, uint32_t lba, uint32_t src_lba,
+                                  uint32_t sector_count);
+/* Number of discs in the mounted set's roster, 0 for a single image. */
+int psx_mod_disc_roster_count(void);
+/* Activation only: reject this launch with `reason` (shown to the player)
+ * when the feature cannot be set up completely. The first cause is kept. */
+void psx_mod_fail_activation(const char* reason);
 /* Activation-only derived assets. Copies the payload into an immutable mounted
  * Mode-2 extent and updates its ISO directory record. Host asset readers and
  * the guest CD controller see the same replacement. Title adapters must update
@@ -1169,6 +1201,14 @@ int psx_mod_set_auto_skip_fmv(int enabled);
  * artwork is loaded.
  */
 int psx_mod_set_bezel_artwork(const char* path);
+/*
+ * Fill OpenGL letterbox/pillarbox margins with a blurred, dimmed copy of the
+ * picture being shown (for 4:3 content on a wider window, where there is
+ * nothing beyond the picture to reveal). `percent` is its brightness, 1..100.
+ * Bezel artwork, when selected, takes precedence. Presentation only; selects
+ * the OpenGL renderer like the bezel does. Activation only.
+ */
+int psx_mod_set_ambient_margins(int percent);
 
 /*
  * Upper bounds for the two loading-speed knobs below. Both are generous on

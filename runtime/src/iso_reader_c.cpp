@@ -25,7 +25,8 @@ int iso_read_sector(void* handle, uint32_t lba, uint8_t* buffer, int size) {
     if (!handle || !buffer || size < 2048) return 0;
     auto* reader = static_cast<PS1::ISOReader*>(handle);
     const uint64_t span_t0 = host_span_begin();
-    const bool read_ok = mod_runtime_read_disc_extent(lba, 0, buffer, size) || reader->ReadSector(lba, buffer);
+    const bool read_ok = mod_runtime_read_disc_extent(lba, 0, buffer, size) ||
+                         reader->ReadSector(mod_runtime_disc_source_lba(lba), buffer);
     host_span_end(HSPAN_DISC_READ, span_t0, lba);   /* a stalled disk shows here, not as an unexplained frame */
     if (!read_ok) return 0;
     mod_runtime_patch_disc_sector(lba, 0, buffer, 2048);
@@ -36,7 +37,18 @@ int iso_read_raw_sector(void* handle, uint32_t lba, uint8_t* buffer, int size) {
     if (!handle || !buffer || size < 2352) return 0;
     auto* reader = static_cast<PS1::ISOReader*>(handle);
     const uint64_t span_t0 = host_span_begin();
-    const bool read_ok = mod_runtime_read_disc_extent(lba, 1, buffer, size) || reader->ReadRawSector(lba, buffer);
+    bool read_ok = mod_runtime_read_disc_extent(lba, 1, buffer, size) != 0;
+    if (!read_ok) {
+        const uint32_t from = mod_runtime_disc_source_lba(lba);
+        read_ok = reader->ReadRawSector(from, buffer);
+        /* A remapped stock sector carries its new position in the header;
+         * Mode-2 EDC/ECC exclude the header, so they stay valid. */
+        if (read_ok && from != lba) {
+            const auto bcd = [](uint32_t v) { return uint8_t((v / 10) * 16 + v % 10); };
+            const uint32_t msf = lba + 150;
+            buffer[12] = bcd(msf / 4500); buffer[13] = bcd(msf / 75 % 60); buffer[14] = bcd(msf % 75);
+        }
+    }
     host_span_end(HSPAN_DISC_READ, span_t0, lba);
     if (!read_ok) return 0;
     mod_runtime_patch_disc_sector(lba, 1, buffer, 2352);

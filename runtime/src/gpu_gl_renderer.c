@@ -755,6 +755,9 @@ static int pass_refuse_write(const char *what, int x, int y, int w, int h) {
     return 1;
 }
 static void present_bezel(int ww, int wh, int lx, int ly, int lw, int lh);
+static void present_margins(int ww, int wh, int lx, int ly, int lw, int lh,
+                            GLuint tex, float u0, float v0, float u1, float v1);
+static void ambient_release(void);
 
 static int           s_raster_ok = 0;      /* full GPU pipeline available */
 static GLuint s_bank_tex[65536];
@@ -6788,6 +6791,7 @@ void gl_renderer_shutdown(void) {
     s_hold_tw = 0;
     s_hold_th = 0;
     post_aa_release();
+    ambient_release();
     postfx_release();
 }
 
@@ -6834,6 +6838,9 @@ static void present_fmv_hd(const FmvHdImage *hd) {
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, hd->w, hd->h, GL_RGBA, GL_UNSIGNED_BYTE, hd->rgba);
         s_fmvhd_serial = hd->serial;
     }
+    present_margins(ww, wh, lx, ly, lw, lh, s_fmvhd_tex, 0.f, 0.f, 1.f, 1.f);
+    glViewport(lx, ly, lw, lh);
+    glBindTexture(GL_TEXTURE_2D, s_fmvhd_tex);
     p_glUseProgram(s_present_prog); p_glUniform1i(s_present_uTex, 0);
     present_set_gamma(s_present_uGamma, 1);
     present_set_sharp(0, hd->w, hd->h, lw, lh);
@@ -6920,6 +6927,9 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
     glViewport(lx, ly, lw, lh);
     p_glActiveTexture(PSXGL_TEXTURE0);
     upload_present_tex(pixels, src_w, src_h, filt_mode >= 0 ? 1 : 0);
+    present_margins(ww, wh, lx, ly, lw, lh, s_present_tex, 0.f, 0.f, uv_x1, 1.f);
+    glViewport(lx, ly, lw, lh);
+    glBindTexture(GL_TEXTURE_2D, s_present_tex);
     p_glUseProgram(s_present_prog); p_glUniform1i(s_present_uTex, 0);
     present_set_gamma(s_present_uGamma, 1);
     present_set_sharp(filt_mode, src_w, src_h, lw, lh);
@@ -9894,6 +9904,155 @@ int gl_renderer_set_bezel(const void *rgba, int w, int h) {
 
 int gl_renderer_has_bezel(void) { return s_bezel_tex != 0; }
 
+/* Ambient margins. A game whose picture is a fixed 4:3 image (pre-rendered
+ * scenes, MDEC stills, FMV) has nothing beyond its edges to reveal, so a wide
+ * window can only pillarbox it. This fills the bars with the picture itself:
+ *   1. box-average the displayed rect into a 32x24 texture (64 taps per
+ *      texel, so a still image is perfectly stable and motion is smooth);
+ *   2. draw that texture zoomed to cover the whole window, upsampled with a
+ *      cubic B-spline (a further blur with no ringing), times the level.
+ * The sharp game quad is drawn over the centre afterwards. Bezel art, when
+ * set, takes precedence. Off (level 0) costs nothing. */
+#define AMB_W 32
+#define AMB_H 24
+static int    s_ambient_level = 0;     /* percent; 0 = off */
+static int    s_amb_failed = 0;
+static GLuint s_amb_down_prog = 0, s_amb_draw_prog = 0, s_amb_fbo = 0, s_amb_tex = 0;
+static GLint  s_amb_down_uTex = -1, s_amb_down_uUv = -1, s_amb_down_uStep = -1;
+static GLint  s_amb_draw_uTex = -1, s_amb_draw_uUv = -1, s_amb_draw_uLevel = -1;
+static uint64_t s_amb_frames = 0;
+
+static const char *AMB_DOWN_FS =
+    "#version 330\n"
+    "in vec2 v_uv; out vec4 o;\n"
+    "uniform sampler2D u_tex; uniform vec2 u_step;\n"
+    "void main(){ vec3 a = vec3(0.0);\n"
+    "  for (int j = 0; j < 8; ++j) for (int i = 0; i < 8; ++i)\n"
+    "    a += texture(u_tex, v_uv + (vec2(float(i), float(j)) - 3.5) * u_step).rgb;\n"
+    "  o = vec4(a / 64.0, 1.0); }\n";
+/* v_uv: x 0..1 left to right, y 0..1 top to bottom of the picture (the
+ * downsample pass stores the picture top at the texture's top row). */
+static const char *AMB_DRAW_FS =
+    "#version 330\n"
+    "in vec2 v_uv; out vec4 o;\n"
+    "uniform sampler2D u_tex; uniform float u_level;\n"
+    "float bs(float x){ x = abs(x);\n"
+    "  if (x < 1.0) return (4.0 - 6.0*x*x + 3.0*x*x*x) / 6.0;\n"
+    "  if (x < 2.0) { float t = 2.0 - x; return t*t*t / 6.0; } return 0.0; }\n"
+    "void main(){ ivec2 sz = textureSize(u_tex, 0);\n"
+    "  vec2 q = vec2(v_uv.x, 1.0 - v_uv.y) * vec2(sz) - 0.5;\n"
+    "  vec2 f = floor(q), r = q - f; vec3 a = vec3(0.0); float ws = 0.0;\n"
+    "  for (int j = -1; j <= 2; ++j) for (int i = -1; i <= 2; ++i) {\n"
+    "    float w = bs(float(i) - r.x) * bs(float(j) - r.y);\n"
+    "    ivec2 p = clamp(ivec2(f) + ivec2(i, j), ivec2(0), sz - 1);\n"
+    "    a += w * texelFetch(u_tex, p, 0).rgb; ws += w; }\n"
+    "  o = vec4(a / ws * u_level, 1.0); }\n";
+
+int gl_renderer_set_ambient_margins(int percent) {
+    GL_RT_SYNC("set_ambient");
+    if (percent < 0) percent = 0;
+    if (percent > 100) percent = 100;
+    s_ambient_level = percent;
+    return 1;
+}
+int gl_renderer_ambient_margins(void) {
+    GL_RT_SYNC("ambient_stats");
+    return s_ambient_level;
+}
+
+/* The context owns every name: nothing to delete once it is gone. */
+static void ambient_release(void) {
+    s_amb_down_prog = s_amb_draw_prog = s_amb_fbo = s_amb_tex = 0;
+    s_amb_failed = 0;
+}
+
+static int ambient_ready(void) {
+    if (s_amb_fbo) return 1;
+    if (s_amb_failed) return 0;
+    s_amb_down_prog = build_program(PRESENT_VS, AMB_DOWN_FS);
+    s_amb_draw_prog = build_program(PRESENT_VS, AMB_DRAW_FS);
+    if (!s_amb_down_prog || !s_amb_draw_prog) { s_amb_failed = 1; return 0; }
+    s_amb_down_uTex  = p_glGetUniformLocation(s_amb_down_prog, "u_tex");
+    s_amb_down_uUv   = p_glGetUniformLocation(s_amb_down_prog, "u_uv_rect");
+    s_amb_down_uStep = p_glGetUniformLocation(s_amb_down_prog, "u_step");
+    s_amb_draw_uTex  = p_glGetUniformLocation(s_amb_draw_prog, "u_tex");
+    s_amb_draw_uUv   = p_glGetUniformLocation(s_amb_draw_prog, "u_uv_rect");
+    s_amb_draw_uLevel = p_glGetUniformLocation(s_amb_draw_prog, "u_level");
+    p_glActiveTexture(PSXGL_TEXTURE0);
+    glGenTextures(1, &s_amb_tex);
+    glBindTexture(GL_TEXTURE_2D, s_amb_tex);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, AMB_W, AMB_H, 0, GL_RGBA,
+                 GL_UNSIGNED_BYTE, NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    p_glGenFramebuffers(1, &s_amb_fbo);
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_amb_fbo);
+    p_glFramebufferTexture2D(PSXGL_FRAMEBUFFER, PSXGL_COLOR_ATTACHMENT0,
+                             GL_TEXTURE_2D, s_amb_tex, 0);
+    const int complete =
+        p_glCheckFramebufferStatus(PSXGL_FRAMEBUFFER) == PSXGL_FRAMEBUFFER_COMPLETE;
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
+    if (!complete) {
+        p_glDeleteFramebuffers(1, &s_amb_fbo); s_amb_fbo = 0;
+        glDeleteTextures(1, &s_amb_tex); s_amb_tex = 0;
+        s_amb_failed = 1;
+        return 0;
+    }
+    return 1;
+}
+
+/* tex/u0..v1: the picture as the game quad samples it (PRESENT_VS: v0 is the
+ * top). Leaves framebuffer 0 bound with the full-window viewport; the caller
+ * rebinds its own texture and viewport. */
+static void present_ambient(int ww, int wh, int lw, int lh, GLuint tex,
+                            float u0, float v0, float u1, float v1) {
+    if (!tex || lw <= 0 || lh <= 0 || !ambient_ready()) return;
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_BLEND);
+    p_glActiveTexture(PSXGL_TEXTURE0);
+    /* 1. Box average into AMB_W x AMB_H. */
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, s_amb_fbo);
+    glViewport(0, 0, AMB_W, AMB_H);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    p_glUseProgram(s_amb_down_prog);
+    p_glUniform1i(s_amb_down_uTex, 0);
+    p_glUniform4f(s_amb_down_uUv, u0, v0, u1, v1);
+    p_glUniform2f(s_amb_down_uStep, (u1 - u0) / (AMB_W * 8.0f),
+                  (v1 - v0) / (AMB_H * 8.0f));
+    p_glBindVertexArray(s_present_vao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    /* 2. Cover the window: scale the picture until both sides are filled and
+     * show the centred part of it. */
+    p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
+    glViewport(0, 0, ww, wh);
+    const float sx = (float)ww / (float)lw, sy = (float)wh / (float)lh;
+    const float s = sx > sy ? sx : sy;
+    const float hu = 0.5f * (float)ww / ((float)lw * s);
+    const float hv = 0.5f * (float)wh / ((float)lh * s);
+    glBindTexture(GL_TEXTURE_2D, s_amb_tex);
+    p_glUseProgram(s_amb_draw_prog);
+    p_glUniform1i(s_amb_draw_uTex, 0);
+    p_glUniform4f(s_amb_draw_uUv, 0.5f - hu, 0.5f - hv, 0.5f + hu, 0.5f + hv);
+    p_glUniform1f(s_amb_draw_uLevel, (float)s_ambient_level / 100.0f);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    p_glBindVertexArray(0);
+    p_glUseProgram(0);
+    s_amb_frames++;
+}
+
+/* What the margins show around the game rect: bezel art when set, otherwise
+ * the ambient fill when enabled, otherwise the black clear already done. */
+static void present_margins(int ww, int wh, int lx, int ly, int lw, int lh,
+                            GLuint tex, float u0, float v0, float u1, float v1) {
+    if (ww <= 0 || wh <= 0) return;
+    if (lx <= 0 && ly <= 0 && lw >= ww && lh >= wh) return;
+    if (s_bezel_tex) { present_bezel(ww, wh, lx, ly, lw, lh); return; }
+    if (s_ambient_level > 0)
+        present_ambient(ww, wh, lw, lh, tex, u0, v0, u1, v1);
+}
+
 /* Cover the drawable with the bezel before the game quad. */
 static void present_bezel(int ww, int wh, int lx, int ly, int lw, int lh) {
     if (!s_bezel_tex || ww <= 0 || wh <= 0) return;
@@ -10063,7 +10222,6 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
     if (lx != 0 || ly != 0 || lw != ww || lh != wh) {
         glClearColor(0.f,0.f,0.f,1.f); glClear(GL_COLOR_BUFFER_BIT);
     }
-    present_bezel(ww, wh, lx, ly, lw, lh);
     {
         /* The hr surface may be allocated above the level it renders at
          * (dynamic resolution); window tiles never are. */
@@ -10072,6 +10230,9 @@ static void present_vram_impl(int disp_x, int disp_y, int w, int h, int linear,
             tw = present_alloc_extent(src_tw, s_hr_scale);
             th = present_alloc_extent(VRAM_H, s_hr_scale);
         }
+        present_margins(ww, wh, lx, ly, lw, lh, src_tex, (float)src_x / tw,
+                        (float)src_y / th, (float)(src_x + w) / tw,
+                        (float)(src_y + h) / th);
         present_target_quad(src_tex, tw, th,
                             src_x, src_y, w, h, linear, lx, ly, lw, lh, 1, 1, src_scale);
         postfx_note_source(src_fbo, src_tex, tw, th, src_x, src_y, w, h);

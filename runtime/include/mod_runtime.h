@@ -177,6 +177,9 @@ void mod_runtime_enable_disc_patches(void);
 int mod_runtime_read_disc_extent(uint32_t lba, int raw_sector,
                                  uint8_t* bytes, uint32_t size);
 uint32_t mod_runtime_disc_extent_start(void);
+/* Stock sector backing `lba` on the mounted disc: a mod remap's source, else
+ * lba itself. Only meaningful when mod_runtime_read_disc_extent declined. */
+uint32_t mod_runtime_disc_source_lba(uint32_t lba);
 uint32_t mod_runtime_disc_sector_count(uint32_t base_count);
 int mod_runtime_cdda_track_count(void); /* zero when no playlist is active */
 uint32_t mod_runtime_cdda_track_start(int track); /* zero = lead-out */

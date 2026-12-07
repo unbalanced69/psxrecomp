@@ -1,0 +1,42 @@
+format_version = 5
+id = "psx.presentation.ambient"
+version = "1.0.0"
+name = "Ambient Side Fill"
+author = "psxrecomp"
+description = "Fills the black bars beside a 4:3 picture on a wide or ultrawide screen with a blurred, dimmed copy of the picture. Disabled by default; with the feature off, margins remain the normal black clear."
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "*"
+
+[[feature]]
+id = "ambient"
+name = "Ambient Side Fill"
+description = "Disabled by default. When the window is wider (or taller) than the picture, the margins show a soft, darkened glow of what is on screen instead of black. The picture itself stays exact. OpenGL only. Bezel Artwork, when also enabled, takes precedence. Presentation only; it does not change the game."
+group = "Visual"
+default_enabled = false
+
+[[option]]
+feature = "ambient"
+id = "brightness"
+label = "Brightness"
+description = "How bright the side fill is."
+type = "choice"
+default = "medium"
+
+[[option.choice]]
+value = "dim"
+label = "Dim"
+
+[[option.choice]]
+value = "medium"
+label = "Medium"
+
+[[option.choice]]
+value = "bright"
+label = "Bright"
+
+[[plugin]]
+feature = "ambient"
+id = "psx.ambient"

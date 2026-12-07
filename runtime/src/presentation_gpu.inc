@@ -257,7 +257,10 @@ static uint64_t presentation_display_tick(void *user, uint64_t now) {
         glClearColor(0.f, 0.f, 0.f, 1.f);
         glClear(GL_COLOR_BUFFER_BIT);
     }
-    present_bezel(ww, wh, lx, ly, lw, lh);
+    present_margins(ww, wh, lx, ly, lw, lh, s_pgpu_color,
+                    (float)crop[0] / VRAM_W, (float)crop[1] / VRAM_H,
+                    (float)(crop[0] + crop[2]) / VRAM_W,
+                    (float)(crop[1] + crop[3]) / VRAM_H);
     present_target_quad(s_pgpu_color, VRAM_W, VRAM_H, crop[0], crop[1], crop[2],
                         crop[3], s_display_sample.linear, lx, ly, lw, lh, 1, 1,
                         s_pgpu_scale);

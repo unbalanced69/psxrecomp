@@ -657,6 +657,7 @@ defensive, for the state listed here.
 | Adaptive backdrop preload | `psx_mod_set_adaptive_backdrop_preload` | 0 | every session |
 | Draw-distance clamps | `psx_mod_set_draw_distance_clamp` | off | every session |
 | Bezel artwork | `psx_mod_set_bezel_artwork` | none (see below) | every session |
+| Ambient margins | `psx_mod_set_ambient_margins` | off | every session |
 | Frame-interpolation blend mode | `psx_mod_set_frame_interpolation_blend` | default | every session |
 | Native VBlank pacing and its rate | `psx_mod_set_native_vblank_rate` | off, 0 | every session |
 | PGXP request | a title mod's activation (`pgxp_mod_request`) | none | every session |
@@ -698,8 +699,8 @@ so a rematch never draws the previous session's artwork in its new context.
 Not reset, and why:
 
 - The **fixed display aspect** (`psx_mod_set_fixed_display_aspect`) and the
-  **renderer** (OpenGL, which `psx_mod_set_frame_interpolation` and
-  `psx_mod_set_bezel_artwork` force) are launcher controls. A rematch takes
+  **renderer** (OpenGL, which `psx_mod_set_frame_interpolation`,
+  `psx_mod_set_bezel_artwork` and `psx_mod_set_ambient_margins` force) are launcher controls. A rematch takes
   both from the lobby launcher, which is seeded from the live values. For the
   aspect, the rematch path then re-applies the Settings clamp (4:3, since
   widescreen is mod-owned) before its session start, where a plugin's
@@ -1102,6 +1103,42 @@ Plan replacement or netplay clearing removes the extents; base sectors remain
 unchanged. The game plugin supplies its own file lookup, names and stream
 selection. Donor bytes remain external and are covered by the resource fingerprint.
 
+#### Multi-disc sets and whole-disc layouts
+
+Disc-side mod data belongs to one disc of a set. The `_on` variants in
+mod_plugins.h take a 1-based roster index (`psx_mod_disc_roster_count()`
+discs; 0 means the disc mounted at activation, the only value for a single
+image). The guest drive, the TOC and host file lookups only see the entries of
+the disc in the drive, before and after a disc change, so one activation
+covers the whole set. The host publishes the roster before plugin activation,
+so a callback can count and name every disc.
+
+- `psx_mod_append_disc_extent_on(disc, id, offset, count, &lba)`: an extent
+  after that disc's stock end.
+- `psx_mod_replace_disc_sectors_on(disc, id, offset, lba, count)`: verified
+  2336-byte sectors in place of stock sectors.
+- `psx_mod_remap_disc_sectors_on(disc, lba, src_lba, count)`: the disc's own
+  stock sectors served at another LBA. It is for files that a translation
+  moves without changing them. Inside the stock image a sector has one owner.
+  From the stock end on, a remap must continue the appended region exactly
+  where the next extent would start. Raw reads carry the new position in
+  their header, and subchannel Q follows the position.
+
+Together these reproduce a patched image sector for sector without
+distributing it. Each sector is a stock sector at its own or a moved
+position, or verified new bytes. Use this when a game checks its file table
+against directory record sizes, or otherwise depends on the patched layout.
+Compare sectors by the bytes the drive delivers: the subheader plus 2048
+bytes (Form 1), or 2332 bytes (Form 2). EDC/ECC are synthesized.
+
+`psx_mod_fail_activation(reason)` rejects the launch with a player-visible
+reason when a feature cannot be set up completely. An example is a set with
+the wrong number of discs.
+
+The text image guard reads the boot executable through the effective disc, so
+a patched executable is compared against its own bytes. Pages that differ from
+the build's executable run from RAM; no rebuild is needed.
+
 Trusted activation callbacks can also append an audio-only playlist with
 `psx_mod_append_cdda_tracks(tracks, count, first_lbas, sector_counts)`.
 Each `PSXModCDDATrack` either names an owned verified resource plus a byte
@@ -1254,6 +1291,30 @@ resource) is used as-is; a relative path like `"bezels/qirex.png"` is resolved
 against the executable's directory when the artwork loads, never the current
 working directory, so artwork the title stages beside its binary is found
 however the game was launched.
+
+### Ambient margins
+
+Some games cannot be shown wider than 4:3 at all. Their picture is a fixed
+image: pre-rendered scenes, MDEC stills or movies, with nothing beyond the
+edges. Native-wide has no geometry to widen in such a frame. On a wide or
+ultrawide window, the built-in package `psx.presentation.ambient` (plugin
+`psx.ambient`) fills the pillarbox or letterbox margins instead of leaving
+them black. They show a blurred, dimmed copy of the current picture, zoomed
+to cover the window behind it.
+
+- The fill box-averages the displayed rect into a 32x24 texture: 64 taps per
+  texel, so a still picture gives an identical fill every frame. It then draws
+  that texture over the window with a cubic B-spline upsample, times the
+  brightness. The sharp game quad is drawn on top.
+- The option `brightness` is dim, medium or bright, which is 20, 35 or 55%.
+- Every OpenGL present path that letterboxes uses it: the VRAM path, the 24-bit
+  CPU path, the HD movie path and the display-rate path. The game image,
+  guest VRAM and the renderer's input are unchanged.
+- Bezel artwork takes precedence when both are enabled. The package is off by
+  default, and with it off the margins stay black at no cost.
+
+A title's own plugin may call `psx_mod_set_ambient_margins(percent)` during
+activation. Like the bezel, it selects OpenGL.
 
 ### Retained-scene loading presentation (native-wide opt-in)
 

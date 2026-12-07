@@ -119,14 +119,28 @@ bool preparation_continues(float fraction, const char* text, std::string* error)
 bool netplay_lobby_view;
 
 struct RuntimeMods {
-    struct DiscExtent { uint32_t lba, count; const uint8_t* data; };
+    /* Disc-side mod data belongs to one disc of the set: `disc` is its
+     * roster index (psx_mod_mounted_disc numbering, 0 in a single-image
+     * session). Reads only see entries of the disc the drive has mounted, so
+     * a disc change never serves one disc's sectors over another. */
+    /* An entry serves either verified 2336-byte Mode-2 payloads (`data`) or,
+     * with data == nullptr, the disc's own stock sectors from `src` on (a
+     * remap: a file the mod moved without changing its bytes). */
+    struct DiscExtent { uint32_t lba, count; const uint8_t* data; int disc = 0; uint32_t src = 0; };
     std::vector<DiscExtent> disc_extents;
-    struct DerivedDiscPatch { uint64_t offset; std::vector<uint8_t> bytes; };
+    /* Stock sectors replaced in place: payloads or remapped stock sectors. */
+    struct DiscReplacement { uint32_t lba, count; const uint8_t* data; int disc = 0; uint32_t src = 0; };
+    std::vector<DiscReplacement> disc_replacements;
+    struct DerivedDiscPatch { uint64_t offset; std::vector<uint8_t> bytes; int disc = 0; };
     std::vector<DerivedDiscPatch> derived_disc_patches;
     std::vector<std::vector<uint8_t>> derived_disc_storage;
     struct AudioTrack { uint32_t lba, count, source_lba; const uint8_t* data; };
     std::vector<AudioTrack> audio_tracks;
-    uint32_t extent_start = 0;
+    /* First appended LBA per disc: that disc's stock sector count. */
+    std::map<int, uint32_t> extent_starts;
+    /* Disc mounted when the plan activated: the plan's declarative disc
+     * writes/overlays target that image (its [[target]] digest). */
+    int plan_disc = 0;
     bool activating = false;
     ModPackageManager manager;
     ModResolution plan;
@@ -1784,7 +1798,8 @@ bool mod_runtime_initialize(const std::filesystem::path& root,
     s.derived_disc_patches.clear();
     s.derived_disc_storage.clear();
     s.audio_tracks.clear();
-    s.extent_start = 0;
+    s.extent_starts.clear();
+    s.disc_replacements.clear();
     psx_mod_clear_function_replacements();
     s.plan = {};
     s.plan_committed = false;
@@ -1934,7 +1949,8 @@ static void clear_session_plan(std::string* error) {
     s.derived_disc_patches.clear();
     s.derived_disc_storage.clear();
     s.audio_tracks.clear();
-    s.extent_start = 0;
+    s.extent_starts.clear();
+    s.disc_replacements.clear();
     s.plan = {};
     s.plan_committed = true; // Explicit vanilla session, not unresolved preparation.
     reset_live_option_overrides();  /* a new plan ends the last session's live values */
@@ -2705,7 +2721,8 @@ static bool install_plan(RuntimeMods& s, ModResolution plan,
     s.derived_disc_patches.clear();
     s.derived_disc_storage.clear();
     s.audio_tracks.clear();
-    s.extent_start = 0;
+    s.extent_starts.clear();
+    s.disc_replacements.clear();
     s.plan = std::move(plan);
     s.plan_committed = true;
     reset_live_option_overrides();  /* a new plan ends the last session's live values */
@@ -2753,7 +2770,8 @@ bool mod_runtime_commit(const std::filesystem::path& disc_path, std::string* err
         s.derived_disc_patches.clear();
         s.derived_disc_storage.clear();
         s.audio_tracks.clear();
-        s.extent_start = 0;
+        s.extent_starts.clear();
+        s.disc_replacements.clear();
         s.main_applied = false;
         s.error.clear();
         psx_mod_counter_add("startup.plan_reuse", 1);
@@ -3254,43 +3272,154 @@ extern "C" void mod_runtime_enable_disc_patches(void) {
     PSXRecompV4::state().disc_enabled = true;
 }
 
-extern "C" int psx_mod_append_disc_extent(const char* resource_id,
+extern "C" const char* cdrom_disc_roster_path(int index_1based);
+extern "C" int cdrom_disc_roster_count(void);
+
+namespace {
+/* Roster disc a registration names: 1..count, or 0 = the disc mounted now
+ * (0 itself in a single-image session). -1 when out of range. */
+int resolve_mod_disc(int disc) {
+    const int count = cdrom_disc_roster_count();
+    if (disc == 0) return psx_mod_mounted_disc();
+    return (count > 1 && disc >= 1 && disc <= count) ? disc : -1;
+}
+
+/* Stock image of a roster disc (0: the launch mount). */
+std::filesystem::path mod_disc_image(const PSXRecompV4::RuntimeMods& s, int disc) {
+    if (disc > 0) {
+        const char* p = cdrom_disc_roster_path(disc);
+        if (!p || !*p) return {};
+        std::error_code ec;
+        if (!s.effective_disc_path.empty() && std::filesystem::equivalent(p, s.disc_path, ec))
+            return s.effective_disc_path;
+        return p;
+    }
+    return s.effective_disc_path.empty() ? s.disc_path : s.effective_disc_path;
+}
+
+/* First appended LBA of a disc (its stock sector count), opened once. */
+uint32_t mod_disc_extent_base(PSXRecompV4::RuntimeMods& s, int disc) {
+    const auto it = s.extent_starts.find(disc);
+    if (it != s.extent_starts.end()) return it->second;
+    PS1::ISOReader reader;
+    const auto image = mod_disc_image(s, disc);
+    if (image.empty() || !reader.Open(image.string()) || reader.TrackCount() >= 99) return 0;
+    const uint32_t start = reader.GetSectorCount();
+    if (start) s.extent_starts[disc] = start;
+    return start;
+}
+
+/* Next free appended LBA of a disc. */
+uint32_t mod_disc_next_extent_lba(PSXRecompV4::RuntimeMods& s, int disc) {
+    const uint32_t start = mod_disc_extent_base(s, disc);
+    if (!start) return 0;
+    uint32_t next = start;
+    for (const auto& e : s.disc_extents)
+        if (e.disc == disc) next = std::max(next, e.lba + e.count);
+    return next;
+}
+
+/* A verified 2336-byte Mode-2 sector range of this callback's resource. */
+const uint8_t* mod_mode2_slice(const char* resource_id, uint64_t byte_offset,
+                               uint32_t sector_count) {
+    const uint8_t* data = nullptr;
+    uint64_t size = 0;
+    if (!sector_count || !psx_mod_current_resource_bytes(resource_id, &data, &size) ||
+        byte_offset > size || uint64_t(sector_count)*2336 > size-byte_offset) return nullptr;
+    // Mode-2's duplicated subheader is part of the format contract.
+    for (uint32_t i=0; i<sector_count; ++i) {
+        const auto* sector = data+byte_offset+uint64_t(i)*2336;
+        if (std::memcmp(sector,sector+4,4)) return nullptr;
+    }
+    return data+byte_offset;
+}
+
+int mounted_mod_disc() { return psx_mod_mounted_disc(); }
+} // namespace
+
+extern "C" int psx_mod_append_disc_extent_on(int disc, const char* resource_id,
         uint64_t byte_offset, uint32_t sector_count, uint32_t* first_lba) {
     using namespace PSXRecompV4;
     if (first_lba) *first_lba = 0;
     auto& s = state();
-    const uint8_t* data = nullptr;
-    uint64_t size = 0;
-    if (!s.activating || !first_lba || !sector_count ||
-        !psx_mod_current_resource_bytes(resource_id, &data, &size) ||
-        byte_offset > size || uint64_t(sector_count)*2336 > size-byte_offset) return 0;
+    if (!s.activating || !first_lba) return 0;
     try {
-        uint32_t start = s.extent_start;
-        if (s.disc_extents.empty()) {
-            PS1::ISOReader reader;
-            const auto& mount = s.effective_disc_path.empty() ? s.disc_path : s.effective_disc_path;
-            if (mount.empty() || !reader.Open(mount.string()) || reader.TrackCount() >= 99) return 0;
-            start = reader.GetSectorCount();
-            if (!start) return 0;
-        }
-        const uint32_t lba = s.disc_extents.empty() ? start :
-            s.disc_extents.back().lba + s.disc_extents.back().count;
-        if (uint64_t(lba)+sector_count+150 > 450000) return 0;
-        // Mode-2's duplicated subheader is part of the format contract.
-        for (uint32_t i=0; i<sector_count; ++i) {
-            const auto* sector = data+byte_offset+uint64_t(i)*2336;
-            if (std::memcmp(sector,sector+4,4)) return 0;
-        }
-        s.disc_extents.push_back({lba,sector_count,data+byte_offset});
-        s.extent_start = start;
+        const int target = resolve_mod_disc(disc);
+        if (target < 0) return 0;
+        const uint8_t* data = mod_mode2_slice(resource_id, byte_offset, sector_count);
+        const uint32_t lba = data ? mod_disc_next_extent_lba(s, target) : 0;
+        if (!lba || uint64_t(lba)+sector_count+150 > 450000) return 0;
+        s.disc_extents.push_back({lba,sector_count,data,target});
         *first_lba = lba;
         return 1;
     } catch (...) { return 0; }
 }
 
+extern "C" int psx_mod_append_disc_extent(const char* resource_id,
+        uint64_t byte_offset, uint32_t sector_count, uint32_t* first_lba) {
+    return psx_mod_append_disc_extent_on(0, resource_id, byte_offset, sector_count, first_lba);
+}
+
+extern "C" int psx_mod_replace_disc_sectors_on(int disc, const char* resource_id,
+        uint64_t byte_offset, uint32_t lba, uint32_t sector_count) {
+    using namespace PSXRecompV4;
+    auto& s = state();
+    if (!s.activating) return 0;
+    try {
+        const int target = resolve_mod_disc(disc);
+        if (target < 0) return 0;
+        const uint8_t* data = mod_mode2_slice(resource_id, byte_offset, sector_count);
+        const uint32_t stock = data ? mod_disc_extent_base(s, target) : 0;
+        if (!stock || lba >= stock || sector_count > stock - lba) return 0;
+        for (const auto& r : s.disc_replacements)
+            if (r.disc == target && lba < r.lba + r.count && r.lba < lba + sector_count)
+                return 0;  // one owner per stock sector
+        s.disc_replacements.push_back({lba,sector_count,data,target});
+        return 1;
+    } catch (...) { return 0; }
+}
+
+extern "C" int psx_mod_remap_disc_sectors_on(int disc, uint32_t lba,
+        uint32_t src_lba, uint32_t sector_count) {
+    using namespace PSXRecompV4;
+    auto& s = state();
+    if (!s.activating || !sector_count) return 0;
+    try {
+        const int target = resolve_mod_disc(disc);
+        if (target < 0) return 0;
+        const uint32_t stock = mod_disc_extent_base(s, target);
+        if (!stock || src_lba >= stock || sector_count > stock - src_lba) return 0;
+        if (lba >= stock) {
+            // Appended: continues the disc's appended region, like an extent.
+            if (lba != mod_disc_next_extent_lba(s, target) ||
+                uint64_t(lba) + sector_count + 150 > 450000) return 0;
+            s.disc_extents.push_back({lba, sector_count, nullptr, target, src_lba});
+            return 1;
+        }
+        if (sector_count > stock - lba) return 0;
+        for (const auto& r : s.disc_replacements)
+            if (r.disc == target && lba < r.lba + r.count && r.lba < lba + sector_count)
+                return 0;  // one owner per stock sector
+        s.disc_replacements.push_back({lba, sector_count, nullptr, target, src_lba});
+        return 1;
+    } catch (...) { return 0; }
+}
+
+extern "C" int psx_mod_disc_roster_count(void) {
+    const int count = cdrom_disc_roster_count();
+    return count > 1 ? count : 0;
+}
+
 extern "C" uint32_t mod_runtime_disc_extent_start(void) {
     const auto& s=PSXRecompV4::state();
-    return s.disc_enabled && !s.disc_extents.empty() ? s.extent_start : 0;
+    if (!s.disc_enabled) return 0;
+    const int disc = mounted_mod_disc();
+    for (const auto& e : s.disc_extents)
+        if (e.disc == disc) {
+            const auto it = s.extent_starts.find(disc);
+            return it == s.extent_starts.end() ? 0 : it->second;
+        }
+    return 0;
 }
 
 static int append_audio_track(uint32_t count, uint32_t source,
@@ -3378,25 +3507,55 @@ extern "C" int mod_runtime_read_cdda_sector(uint32_t lba, uint8_t* bytes,
 }
 extern "C" uint32_t mod_runtime_disc_sector_count(uint32_t base_count) {
     const auto& s=PSXRecompV4::state();
-    return mod_runtime_disc_extent_start() ?
-        std::max(base_count,s.disc_extents.back().lba+s.disc_extents.back().count) : base_count;
+    if (!mod_runtime_disc_extent_start()) return base_count;
+    const int disc = mounted_mod_disc();
+    uint32_t end = base_count;
+    for (const auto& e : s.disc_extents)
+        if (e.disc == disc) end = std::max(end, e.lba + e.count);
+    return end;
+}
+/* The mounted disc's mod-owned 2336-byte sector at lba (an in-place
+ * replacement or an appended extent), or nullptr. The guest drive sees them
+ * once disc patches are enabled; host lookups (`host`) see them from
+ * registration on, as activation-time adapters resolve paths through them. */
+struct ModSectorOwner { const uint8_t* data = nullptr; uint32_t src = 0; bool owned = false; };
+static ModSectorOwner mounted_mod_owner(uint32_t lba, bool host) {
+    const auto& s=PSXRecompV4::state();
+    if ((!host && !s.disc_enabled) || (s.disc_extents.empty() && s.disc_replacements.empty()))
+        return {};
+    const int disc = mounted_mod_disc();
+    const auto owner = [&](const auto& e) -> ModSectorOwner {
+        const uint32_t i = lba - e.lba;
+        return e.data ? ModSectorOwner{e.data + uint64_t(i) * 2336, 0, true}
+                      : ModSectorOwner{nullptr, e.src + i, true};
+    };
+    for (const auto& r : s.disc_replacements)
+        if (r.disc == disc && lba >= r.lba && lba - r.lba < r.count) return owner(r);
+    for (const auto& e : s.disc_extents)
+        if (e.disc == disc && lba >= e.lba && lba - e.lba < e.count) return owner(e);
+    return {};
+}
+static const uint8_t* mounted_mod_sector(uint32_t lba, bool host = false) {
+    return mounted_mod_owner(lba, host).data;
+}
+/* The stock sector the drive reads for `lba`: a remap's source, else lba. */
+extern "C" uint32_t mod_runtime_disc_source_lba(uint32_t lba) {
+    const auto owner = mounted_mod_owner(lba, false);
+    return owner.owned && !owner.data ? owner.src : lba;
 }
 extern "C" int mod_runtime_read_disc_extent(uint32_t lba, int raw,
         uint8_t* bytes, uint32_t size) {
-    if (!bytes || size < (raw ? 2352u : 2048u) || !mod_runtime_disc_extent_start()) return 0;
-    const auto& extents=PSXRecompV4::state().disc_extents;
-    for (const auto& e:extents) if (lba>=e.lba && lba-e.lba<e.count) {
-        const auto* sector=e.data+uint64_t(lba-e.lba)*2336;
-        if (raw) {
-            std::memset(bytes,0,16);std::memset(bytes+1,0xff,10);
-            const uint32_t msf=lba+150;
-            const auto bcd=[](uint32_t v) {return uint8_t((v/10)*16+v%10);};
-            bytes[12]=bcd(msf/4500);bytes[13]=bcd(msf/75%60);bytes[14]=bcd(msf%75);bytes[15]=2;
-            std::memcpy(bytes+16,sector,2336);
-        } else std::memcpy(bytes,sector+8,2048);
-        return 1;
-    }
-    return 0;
+    if (!bytes || size < (raw ? 2352u : 2048u)) return 0;
+    const uint8_t* sector = mounted_mod_sector(lba);
+    if (!sector) return 0;
+    if (raw) {
+        std::memset(bytes,0,16);std::memset(bytes+1,0xff,10);
+        const uint32_t msf=lba+150;
+        const auto bcd=[](uint32_t v) {return uint8_t((v/10)*16+v%10);};
+        bytes[12]=bcd(msf/4500);bytes[13]=bcd(msf/75%60);bytes[14]=bcd(msf%75);bytes[15]=2;
+        std::memcpy(bytes+16,sector,2336);
+    } else std::memcpy(bytes,sector+8,2048);
+    return 1;
 }
 
 static void patch_committed_disc_sector(uint32_t lba, int raw_sector,
@@ -3410,20 +3569,21 @@ static constexpr uint32_t kMaxDiscFileBytes = 360000u * 2048u;
  * raw and user-data writes/overlays applied. Form 2 (XA) sectors are refused. */
 static bool read_effective_user_sector(PS1::ISOReader& reader, uint32_t lba,
                                        uint8_t* sector) {
-    for (const auto& extent : PSXRecompV4::state().disc_extents)
-        if (lba >= extent.lba && lba-extent.lba < extent.count) {
-            std::memcpy(sector, extent.data+uint64_t(lba-extent.lba)*2336+8, 2048);
-            patch_committed_disc_sector(lba, 0, sector, 2048);
-            return !PSXRecompV4::state().disc_guard_failed;
-        }
+    const auto owner = mounted_mod_owner(lba, true);
+    if (owner.data) {
+        std::memcpy(sector, owner.data + 8, 2048);
+        patch_committed_disc_sector(lba, 0, sector, 2048);
+        return !PSXRecompV4::state().disc_guard_failed;
+    }
+    const uint32_t from = owner.owned ? owner.src : lba;
     uint8_t raw[2352];
-    if (reader.ReadRawSector(lba, raw)) {
+    if (reader.ReadRawSector(from, raw)) {
         if (raw[15] != 1 && (raw[15] != 2 || (raw[18] & 0x20u))) return false;
         patch_committed_disc_sector(lba, 1, raw, sizeof raw);
         std::memcpy(sector, raw + (raw[15] == 1 ? 16 : 24), 2048);
         if (raw[15] == 1) patch_committed_disc_sector(lba, 0, sector, 2048);
     } else {
-        if (!reader.ReadSector(lba, sector)) return false;
+        if (!reader.ReadSector(from, sector)) return false;
         patch_committed_disc_sector(lba, 0, sector, 2048);
     }
     return !PSXRecompV4::state().disc_guard_failed;
@@ -3525,14 +3685,15 @@ extern "C" int psx_mod_replace_disc_file(const char* path, const void* bytes,
         uint32_t old_lba=0, old_size=0; bool directory=false; uint64_t record=0;
         if (mount.empty() || !reader.Open(mount.string()) ||
             !find_effective_file(reader,path,old_lba,old_size,directory,&record) || directory) return 0;
-        const uint32_t start=s.disc_extents.empty()?reader.GetSectorCount():s.extent_start;
-        const uint32_t lba=s.disc_extents.empty()?start:s.disc_extents.back().lba+s.disc_extents.back().count;
+        const int disc=mounted_mod_disc();
+        const uint32_t start=mod_disc_extent_base(s,disc);
+        const uint32_t lba=mod_disc_next_extent_lba(s,disc);
         const uint32_t count=(size+2047u)/2048u;
         if (!start || uint64_t(lba)+count+150>450000) return 0;
         size_t existing=s.derived_disc_patches.size();
         for (size_t i=0;i<s.derived_disc_patches.size();++i) {
             const auto& p=s.derived_disc_patches[i];
-            if (record+2 < p.offset+p.bytes.size() && p.offset < record+18) {
+            if (p.disc==disc && record+2 < p.offset+p.bytes.size() && p.offset < record+18) {
                 if(p.offset!=record+2 || p.bytes.size()!=16)return 0;
                 existing=i;
             }
@@ -3550,7 +3711,7 @@ extern "C" int psx_mod_replace_disc_file(const char* path, const void* bytes,
             }
             for(unsigned j=0;j<4;++j) sector[2056+j]=uint8_t(edc>>(j*8));
         }
-        RuntimeMods::DerivedDiscPatch patch{record+2,std::vector<uint8_t>(16)};
+        RuntimeMods::DerivedDiscPatch patch{record+2,std::vector<uint8_t>(16),disc};
         for(unsigned j=0;j<4;++j) {
             patch.bytes[j]=uint8_t(lba>>(j*8)); patch.bytes[7-j]=uint8_t(lba>>(j*8));
             patch.bytes[8+j]=uint8_t(size>>(j*8)); patch.bytes[15-j]=uint8_t(size>>(j*8));
@@ -3559,10 +3720,10 @@ extern "C" int psx_mod_replace_disc_file(const char* path, const void* bytes,
         s.disc_extents.reserve(s.disc_extents.size()+1);
         s.derived_disc_patches.reserve(s.derived_disc_patches.size()+1);
         s.derived_disc_storage.push_back(std::move(sectors));
-        s.disc_extents.push_back({lba,count,s.derived_disc_storage.back().data()});
+        s.disc_extents.push_back({lba,count,s.derived_disc_storage.back().data(),disc});
         if(existing<s.derived_disc_patches.size())s.derived_disc_patches[existing]=std::move(patch);
         else s.derived_disc_patches.push_back(std::move(patch));
-        s.extent_start=start; *first_lba=lba;
+        *first_lba=lba;
         return 1;
     } catch(...) { return 0; }
 }
@@ -3697,6 +3858,18 @@ extern "C" const char* mod_runtime_activation_error(void) {
     return s_override_activation_error.empty() ? nullptr : s_override_activation_error.c_str();
 }
 
+/* A trusted activation callback that cannot set up what its feature needs
+ * rejects the launch instead of running a half-applied plan. */
+extern "C" void psx_mod_fail_activation(const char* reason) {
+    using namespace PSXRecompV4;
+    RuntimeMods& s = state();
+    if (!s.activating || !s.current_plugin) return;
+    if (!s_override_activation_error.empty()) return;  // keep the first cause
+    s_override_activation_error = s.current_plugin->package_id + "/" +
+        s.current_plugin->feature_id + ": " +
+        (reason && *reason ? reason : "activation failed");
+}
+
 static int invoke_package_override(CPUState* cpu, FuncOverrideFn fn, const void* context) {
     using namespace PSXRecompV4;
     return invoke_plugin_callback(state(),static_cast<const ModResolution::Plugin*>(context),
@@ -3724,7 +3897,9 @@ extern "C" void mod_runtime_activate_plugins(void) {
     s.derived_disc_patches.clear();
     s.derived_disc_storage.clear();
     s.audio_tracks.clear();
-    s.extent_start = 0;
+    s.extent_starts.clear();
+    s.disc_replacements.clear();
+    s.plan_disc = psx_mod_mounted_disc();
     /* Arm the entire tier before activation callbacks change host state. */
     for (auto& pending : function_override_plugins()) {
         const auto owner = std::find_if(s.plan.plugins.begin(),s.plan.plugins.end(),
@@ -4733,7 +4908,9 @@ static void patch_committed_disc_sector(uint32_t lba, int raw_sector,
     using namespace PSXRecompV4;
     RuntimeMods& s = state();
     if (!s.initialized || s.disc_guard_failed || !bytes || size == 0) return;
+    const int mounted = mounted_mod_disc();
     if (!raw_sector) for (const auto& patch:s.derived_disc_patches) {
+        if (patch.disc != mounted) continue;
         const uint64_t base=uint64_t(lba)*2048;
         const uint64_t begin=std::max(base,patch.offset);
         const uint64_t end=std::min(base+size,patch.offset+patch.bytes.size());
@@ -4752,10 +4929,14 @@ static void patch_committed_disc_sector(uint32_t lba, int raw_sector,
     const uint64_t base = (uint64_t)lba * size;
     const uint64_t end = base + size;
     const auto& index = raw_sector ? s.raw_disc_index : s.user_disc_index;
-    const auto sector = index.find(lba);
     const auto& overlay_index =
         raw_sector ? s.raw_overlay_index : s.user_overlay_index;
-    const auto overlay_sector = overlay_index.find(lba);
+    /* The plan's declarative disc writes/overlays target the image its
+     * [[target]] digest names: the disc mounted when it activated. */
+    const bool plan_disc_mounted = mounted == s.plan_disc;
+    const auto sector = plan_disc_mounted ? index.find(lba) : index.end();
+    const auto overlay_sector =
+        plan_disc_mounted ? overlay_index.find(lba) : overlay_index.end();
     if (sector == index.end() && overlay_sector == overlay_index.end()) {
         if (has_mode2_form1_user_data)
             patch_committed_disc_sector(lba, 0, bytes + 24, 2048);

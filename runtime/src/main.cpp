@@ -401,6 +401,23 @@ static void arm_text_image_guard(const std::string &exe_path,
     uint32_t disc_len = 0;
     std::string disc_name;
     uint8_t *disc_img = psx_read_disc_boot_image(exe_path, disc_path, &disc_len, &disc_name);
+    /* The console loads the effective disc: sectors a mod owns or patches
+     * replace the image's own. A mod that changes the boot executable's code
+     * must have those pages run from RAM, so judge the bytes it delivers. */
+    if (disc_img) {
+        std::vector<uint8_t> effective;
+        uint32_t lba = 0, size = 0;
+        if (PSXRecompV4::mod_runtime_read_disc_file_sectors(disc_name, 0, effective, lba, size) &&
+            size > 2048) {
+            const uint32_t len = size - 2048;
+            if (uint8_t *img = (uint8_t *)std::malloc(len)) {
+                std::memcpy(img, effective.data() + 2048, len);
+                std::free(disc_img);
+                disc_img = img;
+                disc_len = len;
+            }
+        }
+    }
     /* 1. Local EXE file (skip the 2048-byte PS-X EXE header). */
     if (!exe_path.empty()) {
         std::ifstream ef(exe_path, std::ios::binary | std::ios::ate);
@@ -1449,6 +1466,7 @@ static void apply_internal_resolution(int display_px_h) {
 }
 
 static std::string   g_bezel_path;      /* mod-owned OpenGL margin artwork */
+static int           g_ambient_margins; /* mod-owned OpenGL margin fill, percent */
 static int           g_fullscreen     = 0;  /* tri-state: 0 windowed, 1 borderless (desktop)
                                               * fullscreen, 2 exclusive fullscreen */
 static int           g_video_screen   = 0;  /* 0=raw,1=crt,2=composite,3=trinitron (session) */
@@ -1900,6 +1918,7 @@ static void reset_mod_owned_presentation(void) {
      * scale never carries into netplay). */
     psx_mod_set_guest_cycle_scale_gate(0);
     g_bezel_path.clear();
+    g_ambient_margins = 0;
     g_frame_interpolation_blend = g_frame_interpolation_blend_default;
     g_frame_interpolation_source = PSX_MOD_FRAME_SOURCE_VBLANK;
     /* A title mod's PGXP request: only this session's activation may set it;
@@ -2006,6 +2025,19 @@ extern "C" int psx_mod_set_bezel_artwork(const char* path) {
     g_video_renderer = 1;
     std::fprintf(stdout, "psxrecomp: mod selected bezel artwork %s\n",
                  g_bezel_path.c_str());
+    return 1;
+}
+
+extern "C" int psx_mod_set_ambient_margins(int percent) {
+    if (percent < 1 || percent > 100) {
+        std::fprintf(stdout, "psxrecomp: mod rejected ambient margin level %d\n",
+                     percent);
+        return 0;
+    }
+    g_ambient_margins = percent;
+    g_video_renderer = 1;
+    std::fprintf(stdout, "psxrecomp: mod selected ambient margins at %d%%\n",
+                 percent);
     return 1;
 }
 
@@ -22423,9 +22455,31 @@ int main(int argc, char** argv) {
      * renderer and window creation only after session_reboot, so activation
      * precedes them either way. A netplay clear leaves no plan, so nothing
      * activates and the session stays vanilla. */
+    /* Publish a multi-disc set and which of its discs is mounted. Activation
+     * precedes the mount (disc extents shape the mounted image), and disc-scoped
+     * mod data (psx_mod_*_on) names discs by set position, so each session
+     * publishes the launch disc before activating; the mount publishes the disc
+     * that actually mounted. */
+    auto publish_disc_roster = [&](const std::filesystem::path& mounted_disc) {
+        if (game_discs.size() <= 1) return;
+        std::vector<std::string> roster_storage;
+        std::vector<const char*> roster;
+        roster_storage.reserve(game_discs.size());
+        roster.reserve(game_discs.size());
+        for (const auto& d : game_discs)
+            roster_storage.push_back(normalize_disc_path_for_launch(d).string());
+        for (const auto& s : roster_storage) roster.push_back(s.c_str());
+        const int mounted = roster_index_for_disc(game_discs, mounted_disc);
+        cdrom_disc_roster_set(roster.data(), (int)roster.size(),
+                              mounted >= 0 ? mounted + 1 : selected_disc_index);
+        mod_runtime_set_mounted_disc_resolver(
+            [](void) -> const char* { return cdrom_disc_roster_path(cdrom_disc_selected()); },
+            [](void) -> int { return cdrom_disc_selected(); });
+    };
     const int configured_audio_buffer_ms = resolved_audio_buffer_ms;
     auto start_mod_session = [&](bool netplay) -> bool {
         mod_runtime_set_progress_hook(starvation_watchdog_heartbeat);
+        publish_disc_roster(resolved_disc);
         /* Clear game-owned controller overrides/policies and load/disc-speed
          * choices first so disabling a package cannot leave its prior state
          * latched across a soft return. */
@@ -23063,16 +23117,8 @@ session_reboot:
      * actually mounted rather than the requested one: a --disc override can
      * mount an image the persisted index does not name. */
     if (game_discs.size() > 1) {
-        std::vector<std::string> roster_storage;
-        std::vector<const char*> roster;
-        roster_storage.reserve(game_discs.size());
-        roster.reserve(game_discs.size());
-        for (const auto& d : game_discs)
-            roster_storage.push_back(normalize_disc_path_for_launch(d).string());
-        for (const auto& s : roster_storage) roster.push_back(s.c_str());
+        publish_disc_roster(disc_path_str);
         const int mounted = roster_index_for_disc(game_discs, disc_path_str);
-        cdrom_disc_roster_set(roster.data(), (int)roster.size(),
-                              mounted >= 0 ? mounted + 1 : selected_disc_index);
         /* A program of a set names its states by set position, also after
          * a disc change while it runs. */
         cdrom_disc_scope_tokens_set(g_program_discs.data(),
@@ -23087,14 +23133,9 @@ session_reboot:
          * from the mounted disc's file, so it sees only that disc. */
         std::vector<int> state_discs;
         if (!g_program_discs.empty()) state_discs=g_program_discs;
-        else for (int i = 1; i <= (int)roster.size(); ++i) state_discs.push_back(i);
+        else for (int i = 1; i <= (int)game_discs.size(); ++i) state_discs.push_back(i);
         savestate_set_disc_roster(state_discs.data(), (int)state_discs.size());
         savestate_set_cross_disc(std::getenv("PSX_DIAGNOSTIC_REPLAY") == nullptr);
-    }
-    if (game_discs.size() > 1) {
-        mod_runtime_set_mounted_disc_resolver(
-            [](void) -> const char* { return cdrom_disc_roster_path(cdrom_disc_selected()); },
-            [](void) -> int { return cdrom_disc_selected(); });
     }
     disc_menu_session = { &selected_disc_index, &disc_path_str, &resolved_disc,
                           exe_dir_from_argv(argv[0]) / "settings.toml" };
@@ -23576,6 +23617,8 @@ session_reboot:
                          "starting at %dx (keys 0-9)\n", ceil_s, dbg_start_scale);
         }
 
+        /* Ambient margins (Mods): the renderer setting needs the context. */
+        if (g_gl_active) (void)gl_renderer_set_ambient_margins(g_ambient_margins);
         /* Bezel artwork (Mods): load after the GL context exists. */
         if (!g_bezel_path.empty() && g_gl_active) {
             /* A relative artwork path names a file shipped beside the

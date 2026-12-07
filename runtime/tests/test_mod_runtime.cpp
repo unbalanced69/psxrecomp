@@ -16,6 +16,7 @@
 #include "recomp_launcher.h"
 #endif
 
+#include "mod_runtime_drive_fakes.h"
 #include "gpu.h"
 #include "gpu_hd_textures.h"
 #include "cpu_state.h"
@@ -362,6 +363,8 @@ static uint64_t media_size;
 static int media_access, foreign_media_access;
 static uint32_t mounted_lba;
 static int extent_ok, invalid_extent, foreign_extent;
+static int remap_in_ok, remap_overlap, remap_bad_src, remap_gap, remap_app_ok,
+           replace_ok, replace_over_remap, scoped_disc_test, scoped_ok;
 static int audio_ok, audio_invalid, audio_foreign, audio_data_rejected;
 static uint32_t audio_lba, audio_lba2;
 static void test_disc_audio_plugin() {
@@ -384,6 +387,18 @@ static void test_media_plugin(void) {
     uint32_t bad=99;
     invalid_extent=psx_mod_append_disc_extent("xa",1,2,&bad);
     foreign_extent=psx_mod_append_disc_extent("private",0,1,&bad);
+    // Moved, unchanged sectors: the disc's own stock sectors at new LBAs.
+    remap_in_ok=psx_mod_remap_disc_sectors_on(0,5,22,1);
+    remap_overlap=psx_mod_remap_disc_sectors_on(0,5,21,1);
+    remap_bad_src=psx_mod_remap_disc_sectors_on(0,6,24,1);
+    remap_gap=psx_mod_remap_disc_sectors_on(0,27,1,1);
+    remap_app_ok=psx_mod_remap_disc_sectors_on(0,26,3,2);
+    replace_ok=psx_mod_replace_disc_sectors_on(0,"xa",0,7,1);
+    replace_over_remap=psx_mod_replace_disc_sectors_on(0,"xa",0,5,1);
+    if (scoped_disc_test)
+        scoped_ok=psx_mod_remap_disc_sectors_on(2,9,22,1) &&
+                  psx_mod_remap_disc_sectors_on(1,10,22,1) &&
+                  !psx_mod_remap_disc_sectors_on(3,9,22,1);
     PSXModCDDATrack sources[]={{"xa",0,1,0},{"xa",2320,1,0}};
     uint32_t starts[2]{},counts[2]{};
     audio_ok=psx_mod_append_cdda_tracks(sources,2,starts,counts);
@@ -1908,19 +1923,92 @@ int main(int argc, char** argv) {
           !iso_read_cdda_sector(mounted,149,sector.data(),sector.size()) &&
           !iso_read_cdda_sector(mounted,150,sector.data(),2351),"audio end, data placeholder and short buffer rejected");
     std::array<uint8_t,12> subq{};int valid=0;
-    check(iso_sector_count(mounted)==26&&iso_track_count(mounted)==2&&
+    check(iso_sector_count(mounted)==28&&iso_track_count(mounted)==2&&
           iso_track_start_lba(mounted,2)==24&&!iso_track_is_audio(mounted,2),"appended extents expose one data track and leadout");
     check(iso_read_raw_sector(mounted,24,sector.data(),sector.size())&&sector[12]==0&&sector[13]==2&&sector[14]==0x24&&sector[15]==2&&
           std::equal(xa.begin(),xa.begin()+2336,sector.begin()+16),"native raw sector header and exact XA subheader/audio bytes");
     check(iso_read_sector(mounted,25,sector.data(),sector.size())&&sector[0]==0x63,"cooked access resolves the same extent");
-    check(!iso_read_sector(mounted,26,sector.data(),sector.size())&&
+    check(!iso_read_sector(mounted,28,sector.data(),sector.size())&&
           !iso_read_raw_sector(mounted,24,sector.data(),2351),"extent end and short raw buffers rejected");
     check(iso_read_subq(mounted,24,subq.data(),subq.size(),&valid)&&valid&&subq[0]==0x41&&subq[1]==2&&subq[5]==0,"appended data track has native subchannel position");
     check(iso_read_sector(mounted,22,sector.data(),sector.size())&&sector[1]==7,"base sectors unchanged");
+    check(remap_in_ok && !remap_overlap && !remap_bad_src && !remap_gap && remap_app_ok &&
+          replace_ok && !replace_over_remap,
+          "remaps take one owner per sector, stock sources and contiguous appends only");
+    check(mod_runtime_disc_source_lba(5)==22 && mod_runtime_disc_source_lba(26)==3 &&
+          mod_runtime_disc_source_lba(27)==4 && mod_runtime_disc_source_lba(7)==7 &&
+          mod_runtime_disc_source_lba(9)==9, "drive source follows remaps only");
+    check(iso_read_sector(mounted,5,sector.data(),sector.size()) &&
+          std::equal(sector.begin(),sector.begin()+2048,iso.begin()+22*2048),
+          "cooked read of an in-place remap returns its stock source");
+    {
+        // Raw reads need a raw image: the same 24 sectors as Mode 2 Form 1.
+        std::vector<uint8_t> raw_image(24 * 2352, 0);
+        for (uint32_t i = 0; i < 24; ++i) {
+            uint8_t* r = raw_image.data() + size_t(i) * 2352;
+            std::fill_n(r + 1, 10, uint8_t(0xff));
+            const uint32_t m = i + 150;
+            r[12] = uint8_t((m / 4500 / 10) * 16 + m / 4500 % 10);
+            r[13] = uint8_t((m / 75 % 60 / 10) * 16 + m / 75 % 60 % 10);
+            r[14] = uint8_t((m % 75 / 10) * 16 + m % 75 % 10);
+            r[15] = 2; r[18] = r[22] = 0x08;
+            std::copy_n(iso.begin() + size_t(i) * 2048, 2048, r + 24);
+        }
+        const auto raw_bin = media_root / "raw-copy.bin";
+        write_bytes(raw_bin, raw_image);
+        write_text(media_root / "raw-copy.cue",
+                   "FILE \"raw-copy.bin\" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n");
+        void* raw_mounted = iso_open((media_root / "raw-copy.cue").string().c_str());
+        check(raw_mounted && iso_read_raw_sector(raw_mounted,5,sector.data(),sector.size()) &&
+              sector[12]==0x00 && sector[13]==0x02 && sector[14]==0x05 && sector[15]==2 &&
+              std::equal(sector.begin()+24,sector.begin()+24+2048,iso.begin()+22*2048),
+              "raw remapped sector carries its new position and the source data");
+        check(raw_mounted && iso_read_raw_sector(raw_mounted,26,sector.data(),sector.size()) &&
+              sector[12]==0x00 && sector[13]==0x02 && sector[14]==0x26 &&
+              std::equal(sector.begin()+24,sector.begin()+24+2048,iso.begin()+3*2048) &&
+              iso_read_sector(raw_mounted,27,sector.data(),sector.size()) &&
+              std::equal(sector.begin(),sector.begin()+2048,iso.begin()+4*2048),
+              "appended remap continues the disc after the extent");
+        check(raw_mounted && iso_read_raw_sector(raw_mounted,6,sector.data(),sector.size()) &&
+              sector[14]==0x06, "sectors nobody owns keep their own position");
+        if (raw_mounted) iso_close(raw_mounted);
+    }
+    check(iso_read_sector(mounted,7,sector.data(),sector.size()) && sector[0]==0x52,
+          "in-place replacement serves its verified payload");
     xa[8]=0xff;write_bytes(xa_path,xa);
     check(iso_read_raw_sector(mounted,24,sector.data(),sector.size())&&sector[24]==0x52,"streaming uses verified snapshot after external file changes");
     mod_runtime_activate_plugins();
-    check(mounted_lba==24&&iso_sector_count(mounted)==26,"reactivation has stable LBAs and no duplicate extents");
+    check(mounted_lba==24&&iso_sector_count(mounted)==28,"reactivation has stable LBAs and no duplicate extents");
+    {
+        // Disc-scoped data belongs to one disc of a set and follows the drive.
+        static int scoped_index = 1;
+        static std::string scoped_path;
+        scoped_path = iso_path.string();
+        mod_test_set_disc_roster({scoped_path, scoped_path});
+        mod_runtime_set_mounted_disc_resolver(
+            [] { return scoped_path.c_str(); },
+            [] { return scoped_index; });
+        scoped_disc_test = 1;
+        mod_runtime_activate_plugins();
+        check(scoped_ok, "remaps register on named discs of the set; out-of-roster refused");
+        check(mod_runtime_disc_source_lba(10)==22 && mod_runtime_disc_source_lba(9)==9 &&
+              mod_runtime_disc_source_lba(5)==22 && iso_sector_count(mounted)==28,
+              "disc 1 mounted: its own and launch-disc data only");
+        scoped_index = 2;
+        check(mod_runtime_disc_source_lba(9)==22 && mod_runtime_disc_source_lba(10)==10 &&
+              mod_runtime_disc_source_lba(5)==5 && iso_sector_count(mounted)==24 &&
+              !iso_read_raw_sector(mounted,24,sector.data(),sector.size()),
+              "disc 2 mounted: disc 1's remaps and extents are gone");
+        scoped_index = 1;
+        check(mod_runtime_disc_source_lba(5)==22 && iso_sector_count(mounted)==28,
+              "changing back restores disc 1's data");
+        scoped_disc_test = 0;
+        mod_runtime_set_mounted_disc_resolver(nullptr, nullptr);
+        mod_test_set_disc_roster({});
+        mod_runtime_activate_plugins();
+        check(mod_runtime_disc_source_lba(5)==22 && iso_sector_count(mounted)==28,
+              "single-image activation restored");
+    }
     check(iso_cdda_track_count(mounted)==3 && iso_cdda_sector_count(mounted)==152 &&
           iso_read_cdda_sector(mounted,150,sector.data(),sector.size()) && sector[8]==0x52,
           "reactivation retains audio identity and immutable snapshot");

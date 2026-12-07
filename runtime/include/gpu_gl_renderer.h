@@ -202,6 +202,13 @@ void gl_renderer_present(const uint32_t *pixels, int src_w, int src_h, int linea
  * Returns 0 only if a texture could not be created. */
 int  gl_renderer_set_bezel(const void *rgba, int w, int h);
 int  gl_renderer_has_bezel(void);
+/* Ambient margins: while no bezel art is set, fill the letterbox/pillarbox
+ * margins with a heavily blurred, dimmed copy of the picture being shown,
+ * zoomed to cover the window behind it. `percent` is its brightness (1..100);
+ * 0 turns it off (black margins, the default). Presentation only: the game
+ * image, captures of it and guest VRAM are unchanged. */
+int  gl_renderer_set_ambient_margins(int percent);
+int  gl_renderer_ambient_margins(void);
 /* Post-process anti-aliasing of the composed game image ([video]
  * antialiasing_mode, PSX_AA_MODE). Off by default; OSD and bezel are not
  * filtered and guest VRAM is never touched. Takes effect at the next present;

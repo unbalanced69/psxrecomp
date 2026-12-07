@@ -2354,6 +2354,7 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         src/mod_immediate.c
         src/host_overlay.c
         tests/test_mod_runtime.cpp
+        tests/mod_runtime_drive_fakes.cpp
         src/func_override.c
         src/iso_reader_c.cpp
         src/host_span_ring.c
@@ -2408,6 +2409,7 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
     add_test(NAME resident_sector_test COMMAND resident_sector_test)
     add_executable(netplay_view_mods_test
         tests/test_netplay_view_mods.cpp
+        tests/mod_runtime_drive_fakes.cpp
         src/mod_immediate.c src/func_override.c src/host_overlay.c
         src/iso_reader_c.cpp
         src/host_span_ring.c
@@ -2454,6 +2456,7 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
 
     add_executable(mod_resident_test
         tests/test_mod_resident.cpp
+        tests/mod_runtime_drive_fakes.cpp
         src/mod_immediate.c
         src/host_overlay.c
         src/func_override.c
@@ -3453,6 +3456,9 @@ add_test(NAME sio_dualshock_config_replies_test COMMAND sio_dualshock_config_rep
         add_test(NAME mod_bezel_test
                  COMMAND ${Python3_EXECUTABLE}
                          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mod_bezel.py)
+        add_test(NAME mod_ambient_test
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mod_ambient.py)
         add_test(NAME rewind_toggle_combo_test
                  COMMAND ${Python3_EXECUTABLE}
                          ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rewind_toggle_combo.py)
