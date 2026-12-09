@@ -1686,6 +1686,9 @@ struct UserSettings {
     // launcher window (mirrors snesrecomp's SkipLauncher). Overridable per-run:
     // `--launcher` forces the GUI back on; `PSX_NO_LAUNCHER=1` forces it off.
     bool has_skip_launcher  = false; bool skip_launcher  = false;
+    // [launcher] title_toggle — the title's own footer checkbox beside Skip
+    // launcher (psx_game_register_launcher_toggle), e.g. "Start in Versus".
+    bool has_title_toggle   = false; bool title_toggle   = false;
     // [netplay] — display name for lobby browser / room. Prompted once on first
     // Netplay Lobbies visit; Change Player Name updates it.
     bool has_netplay_player_name = false; std::string netplay_player_name;

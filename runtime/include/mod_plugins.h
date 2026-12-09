@@ -135,6 +135,17 @@ int psx_game_register_netplay_local_pad(PSXGameNetplayLocalPadCallback callback)
  * psx_game_netplay_start_option() answers the host's pick (0 on guests and
  * when nothing is registered); PSX_NETPLAY_START_OPTION=N sets it for
  * --netplay command-line sessions. */
+/* Trusted game code: the same callback type on this player's own pad
+ * OFFLINE, once per guest frame before the pad reaches SIO (P1 only today).
+ * `sim_tick` counts guest VBlanks since this session's plugins activated, so
+ * it restarts at 0 for every launch from the launcher. Never runs in netplay. */
+int psx_game_register_offline_local_pad(PSXGameNetplayLocalPadCallback callback);
+/* Trusted game code: one checkbox in the launcher's dashboard footer, beside
+ * "Skip launcher on boot". The value is saved in settings.toml
+ * ([launcher] title_toggle) and read with psx_game_launcher_toggle(); it also
+ * applies when the launcher is skipped. Strings must outlive the process. */
+int psx_game_register_launcher_toggle(const char* label, const char* tooltip);
+int psx_game_launcher_toggle(void);
 int psx_game_register_netplay_start_options(const char* title,
                                             const char* const* labels, int count);
 int psx_game_netplay_start_option(void);

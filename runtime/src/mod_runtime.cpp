@@ -99,6 +99,8 @@ uint32_t g_psx_mod_guest_functions = 0;
 uint32_t g_psx_mod_instruction_hooks = 0;
 /* Guest vblanks seen by the mod runtime: the plugin counters' time base. */
 static uint64_t g_mod_vblanks = 0;
+/* g_mod_vblanks at the last plugin activation: the offline local-pad tick. */
+static uint64_t g_offline_pad_vblank_base = 0;
 static void (*g_progress_hook)(void) = nullptr;
 
 extern "C" void mod_runtime_set_progress_hook(void (*hook)(void)) {
@@ -3678,6 +3680,7 @@ static int invoke_package_override(CPUState* cpu, FuncOverrideFn fn, const void*
 }
 
 extern "C" void mod_runtime_activate_plugins(void) {
+    g_offline_pad_vblank_base = g_mod_vblanks;
     using namespace PSXRecompV4;
     HostLaunchTimingScope timing(HOST_LAUNCH_PLUGIN_ACTIVATION);
     /* Drain session-owned presentation callbacks before their contexts reset. */
@@ -3807,6 +3810,67 @@ extern "C" void mod_runtime_netplay_local_pad(uint32_t seat, uint32_t sim_tick,
         return;
     for (PSXGameNetplayLocalPadCallback hook : game_netplay_local_pad_hooks())
         hook(seat, sim_tick, buttons);
+}
+
+/* Game-owned offline local-pad hooks (psx_game_register_offline_local_pad). */
+static std::vector<PSXGameNetplayLocalPadCallback>& game_offline_local_pad_hooks() {
+    static std::vector<PSXGameNetplayLocalPadCallback> value;
+    return value;
+}
+
+extern "C" int psx_game_register_offline_local_pad(PSXGameNetplayLocalPadCallback callback) {
+    if (!callback) return 0;
+    auto& table = game_offline_local_pad_hooks();
+    for (PSXGameNetplayLocalPadCallback existing : table)
+        if (existing == callback) return 1;
+    table.push_back(callback);
+    return 1;
+}
+
+extern "C" void mod_runtime_offline_local_pad(uint32_t seat, uint16_t* buttons) {
+    if (!buttons || game_offline_local_pad_hooks().empty() || psx_netplay_active())
+        return;
+    const uint32_t tick = (uint32_t)(g_mod_vblanks - g_offline_pad_vblank_base);
+    for (PSXGameNetplayLocalPadCallback hook : game_offline_local_pad_hooks())
+        hook(seat, tick, buttons);
+}
+
+/* Title footer checkbox (psx_game_register_launcher_toggle). */
+namespace {
+struct GameLauncherToggle {
+    const char* label = nullptr;
+    const char* tooltip = nullptr;
+    int value = 0;
+};
+GameLauncherToggle& game_launcher_toggle() {
+    static GameLauncherToggle value;
+    return value;
+}
+}
+
+extern "C" int psx_game_register_launcher_toggle(const char* label, const char* tooltip) {
+    if (!label || !*label) return 0;
+    GameLauncherToggle& t = game_launcher_toggle();
+    t.label = label;
+    t.tooltip = tooltip;
+    return 1;
+}
+
+extern "C" int psx_game_launcher_toggle(void) {
+    const GameLauncherToggle& t = game_launcher_toggle();
+    return t.label ? t.value : 0;
+}
+
+extern "C" const char* mod_runtime_launcher_toggle_label(void) {
+    return game_launcher_toggle().label;
+}
+
+extern "C" const char* mod_runtime_launcher_toggle_tooltip(void) {
+    return game_launcher_toggle().tooltip;
+}
+
+extern "C" void mod_runtime_launcher_toggle_set(int on) {
+    game_launcher_toggle().value = on ? 1 : 0;
 }
 
 /* Host-only netplay start options (psx_game_register_netplay_start_options). */

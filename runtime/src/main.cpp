@@ -8010,6 +8010,25 @@ done:
 /* Main-thread implementation of the PadExtHooks seams (see
  * pad_external_input.h for the resolution order and precedence rule). */
 static int pad_ext_guard_active(void*) { return savestate_input_guard_active(); }
+/* The title's footer checkbox beside "Skip launcher on boot"
+ * (psx_game_register_launcher_toggle). Its value lives in mod_runtime and is
+ * saved with the launcher's other settings. */
+static void launcher_register_title_footer_toggle(void) {
+#if defined(RECOMP_LAUNCHER_HAS_FOOTER_TOGGLE)
+    static RecompLauncherCFooterToggle toggle{};
+    if (!mod_runtime_launcher_toggle_label()) {
+        recomp_launcher_set_footer_toggle(nullptr);
+        return;
+    }
+    toggle.ctx = nullptr;
+    toggle.label = mod_runtime_launcher_toggle_label();
+    toggle.tooltip = mod_runtime_launcher_toggle_tooltip();
+    toggle.get = [](void*) -> int { return psx_game_launcher_toggle(); };
+    toggle.set = [](void*, int on) { mod_runtime_launcher_toggle_set(on); };
+    recomp_launcher_set_footer_toggle(&toggle);
+#endif
+}
+
 static int pad_ext_capture_local(void*, int s, PsxNetPad* out, int guarded) {
     return capture_pad_slot(s, out, guarded != 0);
 }
@@ -8233,6 +8252,11 @@ static void sample_pad_into_sio(int override) {
     }
     if (override >= 0) {
         psx_local_mouse_reset();
+        {   /* Scripted / debug-server P1 also passes the game's offline hook. */
+            uint16_t b = (uint16_t)override;
+            mod_runtime_offline_local_pad(0u, &b);
+            override = (int)b;
+        }
         apply_input_override_to_sio(override);
         return;
     }
@@ -8249,6 +8273,9 @@ static void sample_pad_into_sio(int override) {
     for (int s = 0; s < n; s++) {
         PsxNetPad pad;
         if (!pad_ext_resolve(&hooks, s, &pad)) continue;  /* no device in this port */
+        /* Trusted game code may press P1's own pad offline
+         * (psx_game_register_offline_local_pad). */
+        if (s == 0) mod_runtime_offline_local_pad(0u, &pad.buttons);
         /* Ordinary input updates leave mode and configuration to the pad. */
         apply_pad_slot_to_sio(s, pad);
         if (psx_start_consumer_enabled())
@@ -20734,6 +20761,7 @@ int main(int argc, char** argv) {
                 "again from the launcher (a fresh settings.toml will be written).");
         }
         if (us.has_skip_launcher)  skip_launcher_setting = us.skip_launcher;
+        if (us.has_title_toggle)   mod_runtime_launcher_toggle_set(us.title_toggle ? 1 : 0);
         /* A start that skips the launcher by this setting alone is scripted
          * too: a refusal must not open a box there. */
         s_start_interactive = start_is_interactive(
@@ -21456,6 +21484,10 @@ int main(int argc, char** argv) {
             seed.fast_forward_toggle_mode = g_fast_forward_toggle_mode;
             seed.has_fast_forward_mode = true;
             seed.skip_launcher = skip_launcher_setting;   seed.has_skip_launcher = true;
+            if (mod_runtime_launcher_toggle_label()) {
+                seed.title_toggle = psx_game_launcher_toggle() != 0;
+                seed.has_title_toggle = true;
+            }
             if (has_netplay_player_name) {
                 seed.netplay_player_name = netplay_player_name;
                 seed.has_netplay_player_name = true;
@@ -21868,6 +21900,7 @@ int main(int argc, char** argv) {
                 PSXRecompV4::mod_runtime_try_prepare_cached(rui_initial_disc);
 #endif
             char rui_out_disc[1024] = {0};
+            launcher_register_title_footer_toggle();
             launcher_boot_timing_mark("host:before_run_window");
             int rui_rc = recomp_launcher_run_window(
                 rui_title.c_str(), &ls, &gi, assets_dir_str.c_str(),
@@ -21904,6 +21937,10 @@ int main(int argc, char** argv) {
                 }
                 seed.fullscreen    = ls.fullscreen;            seed.has_fullscreen = true;
                 seed.skip_launcher = ls.skip_launcher != 0;   seed.has_skip_launcher = true;
+                if (mod_runtime_launcher_toggle_label()) {
+                    seed.title_toggle = psx_game_launcher_toggle() != 0;
+                    seed.has_title_toggle = true;
+                }
                 /* aspect_index round-trips 0/1/2 -> 4:3 / 16:9 / 21:9, superseding the
                  * legacy ls.widescreen bool (still set above for older callers). */
                 switch (ls.aspect_index) {
@@ -24657,6 +24694,7 @@ soft_return_lobby:
 #endif
 
         char rui_out_disc[1024] = {0};
+        launcher_register_title_footer_toggle();
         recomp_launcher_set_preserve_sdl(1);
         const int rui_rc = recomp_launcher_run_window(
             rui_title.c_str(), &ls, &gi, assets_dir_str.c_str(),
@@ -24917,6 +24955,10 @@ soft_return_lobby:
                     us.bios_path.clear();
                     us.has_bios_path = false;
                     write_cached_path(argv[0], "bios.cfg", {});
+                }
+                if (mod_runtime_launcher_toggle_label()) {
+                    us.title_toggle = psx_game_launcher_toggle() != 0;
+                    us.has_title_toggle = true;
                 }
                 (void)PSXRecompV4::save_user_settings(settings_path, us);
             }

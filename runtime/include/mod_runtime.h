@@ -147,6 +147,14 @@ void mod_runtime_on_vblank(void);
 /* Netplay local-pad sample: runs the game's psx_game_register_netplay_local_pad
  * callbacks on this player's own pad before staging. */
 void mod_runtime_netplay_local_pad(uint32_t seat, uint32_t sim_tick, uint16_t *buttons);
+/* Offline local-pad sample (psx_game_register_offline_local_pad), once per
+ * guest frame; the tick is guest VBlanks since plugin activation. */
+void mod_runtime_offline_local_pad(uint32_t seat, uint16_t *buttons);
+/* Title footer checkbox (psx_game_register_launcher_toggle). label NULL =
+ * none registered. */
+const char *mod_runtime_launcher_toggle_label(void);
+const char *mod_runtime_launcher_toggle_tooltip(void);
+void mod_runtime_launcher_toggle_set(int on);
 /* Host room start options (psx_game_register_netplay_start_options), for the
  * launcher's session selector. count 0 = none registered. */
 const char *mod_runtime_netplay_start_option_title(void);
