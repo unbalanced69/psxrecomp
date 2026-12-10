@@ -146,6 +146,10 @@ int psx_game_register_offline_local_pad(PSXGameNetplayLocalPadCallback callback)
  * applies when the launcher is skipped. Strings must outlive the process. */
 int psx_game_register_launcher_toggle(const char* label, const char* tooltip);
 int psx_game_launcher_toggle(void);
+/* Trusted game code: one line of text the launcher shows in every netplay
+ * room under the players table, for host and guests alike. The string must
+ * outlive the process. */
+int psx_game_register_netplay_lobby_note(const char* note);
 int psx_game_register_netplay_start_options(const char* title,
                                             const char* const* labels, int count);
 int psx_game_netplay_start_option(void);

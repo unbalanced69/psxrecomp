@@ -3835,6 +3835,19 @@ extern "C" void mod_runtime_offline_local_pad(uint32_t seat, uint16_t* buttons) 
         hook(seat, tick, buttons);
 }
 
+/* Netplay room note (psx_game_register_netplay_lobby_note). */
+static const char* g_netplay_lobby_note = nullptr;
+
+extern "C" int psx_game_register_netplay_lobby_note(const char* note) {
+    if (!note || !*note) return 0;
+    g_netplay_lobby_note = note;
+    return 1;
+}
+
+extern "C" const char* mod_runtime_netplay_lobby_note(void) {
+    return g_netplay_lobby_note;
+}
+
 /* Title footer checkbox (psx_game_register_launcher_toggle). */
 namespace {
 struct GameLauncherToggle {

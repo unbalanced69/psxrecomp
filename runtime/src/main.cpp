@@ -8014,6 +8014,9 @@ static int pad_ext_guard_active(void*) { return savestate_input_guard_active(); 
  * (psx_game_register_launcher_toggle). Its value lives in mod_runtime and is
  * saved with the launcher's other settings. */
 static void launcher_register_title_footer_toggle(void) {
+#if defined(RECOMP_LAUNCHER_HAS_LOBBY_NOTE)
+    recomp_launcher_set_lobby_note(mod_runtime_netplay_lobby_note());
+#endif
 #if defined(RECOMP_LAUNCHER_HAS_FOOTER_TOGGLE)
     static RecompLauncherCFooterToggle toggle{};
     if (!mod_runtime_launcher_toggle_label()) {

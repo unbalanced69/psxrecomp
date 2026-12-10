@@ -155,6 +155,8 @@ void mod_runtime_offline_local_pad(uint32_t seat, uint16_t *buttons);
 const char *mod_runtime_launcher_toggle_label(void);
 const char *mod_runtime_launcher_toggle_tooltip(void);
 void mod_runtime_launcher_toggle_set(int on);
+/* Netplay room note (psx_game_register_netplay_lobby_note); NULL = none. */
+const char *mod_runtime_netplay_lobby_note(void);
 /* Host room start options (psx_game_register_netplay_start_options), for the
  * launcher's session selector. count 0 = none registered. */
 const char *mod_runtime_netplay_start_option_title(void);
