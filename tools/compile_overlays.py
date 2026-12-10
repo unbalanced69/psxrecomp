@@ -4771,14 +4771,34 @@ def interior_failure_is_deterministic(reason: str) -> bool:
             unsupported_guest_branch_rejection(reason))
 
 
+GUEST_INVALID_DELAY_REASONS = ('reserved/unsupported branch encoding',
+                               'control transfer in a delay slot')
+
+
 def unsupported_guest_branch_rejection(reason: str) -> bool:
     """An invalid guest branch is data/unsupported code, not a tool failure.
 
-    Other delay-slot identity failures remain fatal: missing guarded delay
-    words or a changed instruction identity can indicate an emitter defect.
+    A reserved branch encoding, or a control transfer in another transfer's
+    delay slot (undefined on the R3000; typically a table whose words decode
+    as branches), is a property of the guest bytes. Other delay-slot identity
+    failures remain fatal: missing guarded delay words or a changed
+    instruction identity can indicate an emitter defect.
     """
     return (reason.startswith('delay-slot-identity:') and
-            reason.endswith(': reserved/unsupported branch encoding'))
+            reason.endswith(tuple(': ' + r for r in GUEST_INVALID_DELAY_REASONS)))
+
+
+def primary_delay_slot_error(errors: list):
+    """The error that classifies a failed delay-slot audit.
+
+    Data walked as code yields several errors at once (a nested transfer also
+    leaves the walk's last delay slot unhashed). A guest-byte verdict decides
+    the class when present, so the rejection is classified by the bytes and
+    not by whichever symptom the walk reported first."""
+    for error in errors:
+        if error[2] in GUEST_INVALID_DELAY_REASONS:
+            return error
+    return errors[0]
 
 
 def reconcile_empty_primary_scans(pending, cache_dir, expected_abi, stats):
@@ -4967,6 +4987,15 @@ def generate_interior_fragment_static(interior: int, data: bytes,
                           f'unknown_bad, '
                           f'{len(audit["unsupported_todo_addrs"])} unsupported')
         func_ids = parse_overlay_func_ids(ranges_src, data, load_addr, size)
+        # The same exact-identity delay-slot audit as the DLL fragment path
+        # (compile_fragment_batch) and audit_aot_cache: a variant it would
+        # refuse must not be linked.
+        delay_errors = audit_func_id_delay_slots(func_ids, data, load_addr)
+        if delay_errors:
+            bad, pc, reason = primary_delay_slot_error(delay_errors)
+            where = f' at 0x{pc:08X}' if pc is not None else ''
+            return None, (f'delay-slot-identity: func 0x{bad:08X}'
+                          f'{where}: {reason}')
         ids_by_addr = {}
         for ev, code_crc, ranges in func_ids:
             ids_by_addr.setdefault(ev, []).append((code_crc, ranges))
@@ -6001,7 +6030,7 @@ def compile_fragment_batch(requested_entries, data: bytes, load_addr: int,
             return None, 'no-func-ids (empty ranges manifest)'
         delay_errors = audit_func_id_delay_slots(frag_ids, data, load_addr)
         if delay_errors:
-            entry, pc, reason = delay_errors[0]
+            entry, pc, reason = primary_delay_slot_error(delay_errors)
             where = f' at 0x{pc:08X}' if pc is not None else ''
             return None, (f'delay-slot-identity: func 0x{entry:08X}'
                           f'{where}: {reason}')
@@ -7643,6 +7672,27 @@ def _static_capture_job_in_segment(cap, args, toml, forced_interiors,
             return
 
         func_ids = parse_overlay_func_ids(ranges_src, data, load_addr, size)
+        # Same exact-identity delay-slot audit as the DLL and fragment paths:
+        # a root that walked data-as-code (a halfword table whose words decode
+        # as branches, each in another's delay slot) must be refused here, not
+        # linked and then rejected by audit_aot_cache's guard proof.
+        delay_errors = audit_func_id_delay_slots(func_ids, data, load_addr)
+        if delay_errors:
+            entry, pc, reason = primary_delay_slot_error(delay_errors)
+            where = f' at 0x{pc:08X}' if pc is not None else ''
+            retry = conservative_retry_capture(cap, seed_audit)
+            if retry is not None:
+                print(f'  DELAY-SLOT IDENTITY AUDIT REJECTED func 0x{entry:08X}'
+                      f'{where}: {reason}; retrying conservative recipe\n')
+                result['requested_entries'] = set()
+                result['entry_sources'] = {}
+                _static_capture_job(retry, args, toml, forced_interiors,
+                                    static_out, result)
+                return
+            print(f'  DELAY-SLOT IDENTITY AUDIT FAILED: '
+                  f'func 0x{entry:08X}{where}: {reason}\n')
+            fail('delay_slot_identity', reason)
+            return
         ids_by_addr = {}
         for ev, code_crc, ranges in func_ids:
             ids_by_addr.setdefault(ev, []).append((code_crc, ranges))

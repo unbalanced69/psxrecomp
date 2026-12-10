@@ -38,6 +38,32 @@ try:
 except ImportError:
     import tomli as tomllib
 
+KERNEL_WINDOW_END = 0x00010000
+
+
+def overlay_region_floor(doc):
+    """Lowest physical address the runtime treats as overlay region.
+
+    Mirrors runtime/src/main.cpp: the boot EXE's text end, unless
+    `[runtime] overlay_region_floor` lowers it (clamped to stay above the
+    kernel window). Images are split at this floor, so it must be the same one
+    the runtime dispatches by: a title whose secondary executables load over
+    the boot text (overlay_region_floor = 0x10000) keeps each image whole
+    instead of cutting it at the boot text end, which can separate a branch
+    from its delay slot.
+    """
+    game = doc.get('game', doc)
+    load = int(str(game.get('load_address', '0x80010000')), 16)
+    size = int(str(game.get('text_size', '0x00080000')), 16)
+    floor = (load + size) & 0x1FFFFFFF
+    value = doc.get('runtime', {}).get('overlay_region_floor')
+    if value is not None:
+        lowered = (int(value, 0) if isinstance(value, str) else int(value)) & 0x1FFFFFFF
+        if lowered >= KERNEL_WINDOW_END:
+            floor = lowered
+    return floor
+
+
 def parse_cue_datatrack(cue_path):
     """Return (bin_path, is_raw) for the FIRST data (MODE) track — the ISO9660
     filesystem lives there. eo.parse_cue picks the LAST FILE, which breaks
@@ -1024,8 +1050,7 @@ def main():
     root=os.path.dirname(os.path.abspath(a.game_toml))
     disc_rel=game.get('disc') or doc.get('game',{}).get('disc')
     load_addr=int(str(game.get('load_address','0x80010000')),16)
-    text_size=int(str(game.get('text_size','0x00080000')),16)
-    floor = (load_addr + text_size) & 0x1FFFFFFF
+    floor = overlay_region_floor(doc)
     floor_page = (floor // 0x1000) * 0x1000        # page-align down
     disc=os.path.abspath(a.disc) if a.disc else os.path.join(root, disc_rel)
     print(f"game={game.get('id')} disc={os.path.basename(disc)} load=0x{load_addr:08X} floor=0x{floor_page:08X}")

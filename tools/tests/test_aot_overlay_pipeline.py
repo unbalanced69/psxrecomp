@@ -856,6 +856,29 @@ class AotMethodsTest(unittest.TestCase):
         self.assertEqual(successes, [entry + 32])
         self.assertEqual(failures, [entry])
 
+    def test_branch_table_walked_as_code_is_a_guest_byte_rejection(self):
+        # Bubsy 3D MENU.EXE 0x8007DC1C: halfword pairs whose odd words decode
+        # as `bgez $zero`, so every branch sits in another's delay slot.
+        compiler = pipeline.compiler
+        base = 0x8007DC00
+        words = [0x00000001, 0x0401000D] * 4 + [0x10010001, 0x0401000D]
+        data = b''.join(w.to_bytes(4, 'little') for w in words)
+        ids = [(base + 4, 0, [((base + 4) & 0x1FFFFFFF, 4 * (len(words) - 2))])]
+        errors = compiler.audit_func_id_delay_slots(ids, data, base)
+        self.assertTrue(any(e[2] == 'control transfer in a delay slot' for e in errors))
+        self.assertTrue(any('is not identity-hashed' in e[2] for e in errors))
+        _entry, _pc, primary = compiler.primary_delay_slot_error(errors)
+        self.assertEqual(primary, 'control transfer in a delay slot')
+        reason = f'delay-slot-identity: func 0x{base + 4:08X}: {primary}'
+        self.assertTrue(compiler.interior_failure_is_deterministic(reason))
+        job = dict(static_demands={base + 4}, executed=set(), forced=set())
+        self.assertTrue(compiler.optional_static_fragment_rejection(base + 4, job, reason))
+        # An unhashed delay word alone can be an emitter defect: still fatal.
+        lone = [(base, None, 'delay slot 0x80000000 is not identity-hashed')]
+        self.assertEqual(compiler.primary_delay_slot_error(lone), lone[0])
+        self.assertFalse(compiler.interior_failure_is_deterministic(
+            'delay-slot-identity: func 0x8007DC00: ' + lone[0][2]))
+
     def test_packaged_config_uses_source_project_and_propagates_compile_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
