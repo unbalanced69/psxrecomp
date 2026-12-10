@@ -7061,6 +7061,9 @@ static void apply_input_override_to_sio(int override_word) {
 }
 
 /* Local host sticks for presentation-only mods (mod_plugins.h). */
+static int host_pad_layer(uint16_t* buttons, uint8_t st[4], uint8_t* lt,
+                          uint8_t* rt);
+
 extern "C" int psx_mod_read_local_pad_sticks(uint32_t player,
                                                uint8_t out[4]) {
     if (!out) return 0;
@@ -7070,6 +7073,19 @@ extern "C" int psx_mod_read_local_pad_sticks(uint32_t player,
     const bool netplay = psx_netplay_active() != 0;
     const bool resimulating = psx_netplay_is_resimulating() != 0;
     if (!player_valid || netplay || resimulating) return 0;
+
+    /* The debug host-pad layer is a virtual P1 gamepad: wherever it is
+     * active it stands in for P1's physical pad (capture_host_pad and the
+     * SIO path), so presentation mods must see its sticks too. It is the
+     * injector that stays available in release headless QA runs. */
+    if (player == 0) {
+        uint16_t host_word;
+        uint8_t host_st[4], host_lt, host_rt;
+        if (host_pad_layer(&host_word, host_st, &host_lt, &host_rt)) {
+            std::memcpy(out, host_st, sizeof(host_st));
+            return 1;
+        }
+    }
 
     PlayerInput& p = g_players[player];
     const bool dev_here = player == 0 && dev_any_input_enabled();
@@ -7117,8 +7133,11 @@ static int host_pad_layer(uint16_t* buttons, uint8_t st[4], uint8_t* lt,
     return debug_server_get_host_pad(buttons, st, lt, rt);
 #else
     /* Core TCP input remains available in explicitly opted-in release QA.
-     * Headless shortcut/capture checks need the same virtual controller. */
-    return g_headless ? debug_server_get_host_pad(buttons, st, lt, rt) : 0;
+     * Headless shortcut/capture checks need the same virtual controller, and
+     * so do capture runs (--capture-out: unattended, hidden-window presenter,
+     * never a player session), which cannot be --headless. */
+    return (g_headless || psx_capture_active())
+        ? debug_server_get_host_pad(buttons, st, lt, rt) : 0;
 #endif
 }
 
