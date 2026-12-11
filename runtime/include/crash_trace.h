@@ -9,6 +9,10 @@ extern "C" {
 
 /* Install signal/SEH/atexit handlers. Call once early in main(). */
 void psx_crash_trace_install_handlers(void);
+/* Where a diagnostics file (run report, freeze heartbeat) goes: `name` in the
+ * working folder, or <RECOMPLAUNCHER_DATA>/logs/<name> when RecompLauncher
+ * gives the game a data folder (the folder is made). Returns out. */
+const char *psx_diag_file_path(const char *name, char *out, size_t cap);
 
 /* Manually trigger a crash dump. `reason` is a short string identifying
  * the trigger (e.g. "fail_fast_unknown_dispatch", "trap_crash"). On
