@@ -36,6 +36,9 @@
 #include <string.h>
 #include <stdarg.h>   /* va_start/va_end — not pulled in transitively off Windows */
 #include <time.h>
+#ifndef _WIN32
+#include <sys/stat.h>   /* mkdir: psx_diag_file_path */
+#endif
 
 #include "cpu_state.h"
 #include "psx_memory.h"
@@ -47,7 +50,9 @@
                             * (interpreter-only) run into its own report */
 
 /* Output path — overwritten per dump. */
-static const char *kReportPath = "psx_last_run_report.json";
+/* psx_last_run_report.json, resolved by psx_crash_trace_install_handlers
+ * (psx_diag_file_path) before any handler can need it. */
+static char kReportPath[1024] = "psx_last_run_report.json";
 
 /* Build identity, embedded into every report so a user-submitted crash can be
  * correlated to an exact build (issue #1 reports had no version field). The git
@@ -1139,7 +1144,28 @@ static void psx_atexit_handler(void) {
     psx_crash_trace_dump("atexit", NULL);
 }
 
+const char *psx_diag_file_path(const char *name, char *out, size_t cap) {
+    const char *data = getenv("RECOMPLAUNCHER_DATA");
+    if (!data || !*data ||
+        snprintf(out, cap, "%s/logs", data) >= (int)cap) {
+        snprintf(out, cap, "%s", name);
+        return out;
+    }
+#ifdef _WIN32
+    CreateDirectoryA(data, NULL);
+    CreateDirectoryA(out, NULL);
+#else
+    mkdir(data, 0755);
+    mkdir(out, 0755);
+#endif
+    const size_t n = strlen(out);
+    if (snprintf(out + n, cap - n, "/%s", name) >= (int)(cap - n))
+        snprintf(out, cap, "%s", name);
+    return out;
+}
+
 void psx_crash_trace_install_handlers(void) {
+    psx_diag_file_path("psx_last_run_report.json", kReportPath, sizeof kReportPath);
 #ifndef _WIN32
     signal(SIGSEGV, psx_signal_handler);
 #endif
