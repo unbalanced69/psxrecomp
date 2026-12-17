@@ -67,11 +67,28 @@ if [[ -n "${TOOLCHAIN_DIR}" && -d "${TOOLCHAIN_DIR}/bin" ]]; then
     fi
   }
 
+  # CMake is a native Windows program. MSYS rewrites /e/... arguments to E:/...
+  # for it, except when the path contains "/~" (a folder named "~~ Games"), so
+  # hand it the Windows form ourselves. PATH above keeps the POSIX form.
+  native_path() {
+    if command -v cygpath >/dev/null 2>&1; then
+      cygpath -m "$1"
+    else
+      printf '%s\n' "$1"
+    fi
+  }
+  # env.sh exports these in POSIX form too.
+  for var in CC CXX AR RANLIB RETCOMM_TOOLCHAIN_DIR RETCOMM_PYTHON ZLIB_ROOT SDL3_DIR; do
+    if [[ -n "${!var:-}" ]]; then
+      export "${var}=$(native_path "${!var}")"
+    fi
+  done
+
   if CC_BIN="$(pick_tool clang)"; then
-    CMAKE_ARGS+=("-DCMAKE_C_COMPILER=${CC_BIN}")
+    CMAKE_ARGS+=("-DCMAKE_C_COMPILER=$(native_path "${CC_BIN}")")
   fi
   if CXX_BIN="$(pick_tool clang++)"; then
-    CMAKE_ARGS+=("-DCMAKE_CXX_COMPILER=${CXX_BIN}")
+    CMAKE_ARGS+=("-DCMAKE_CXX_COMPILER=$(native_path "${CXX_BIN}")")
   fi
   if CMAKE_BIN="$(pick_tool cmake)"; then
     CMAKE="${CMAKE_BIN}"
