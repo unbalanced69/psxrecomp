@@ -24,7 +24,8 @@ if(DEFINED SOURCES_FILE AND SOURCES_FILE)
             "check_generated_sources.cmake: SOURCES_FILE does not exist:\n"
             "  ${SOURCES_FILE}")
     endif()
-    file(STRINGS "${SOURCES_FILE}" _sources)
+    # UTF-8: the default ASCII read splits paths at any non-ASCII letter.
+    file(STRINGS "${SOURCES_FILE}" _sources ENCODING UTF-8)
 elseif(DEFINED SOURCES)
     set(_sources ${SOURCES})
 else()
