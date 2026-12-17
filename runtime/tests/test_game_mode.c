@@ -24,6 +24,13 @@ int main(void) {
     ok(!psx_game_mode_detect(&e, &why), "SteamGamepadUI=0: off");
     e.steam_gamepad_ui = "false";
     ok(!psx_game_mode_detect(&e, &why), "only SteamGamepadUI=1 detects a session");
+    e.steam_gamepad_ui = NULL; e.recomplauncher_mode = "desktop";
+    ok(!psx_game_mode_detect(&e, &why), "RECOMPLAUNCHER_MODE=desktop: off");
+    e.recomplauncher_mode = "bigpicture";
+    ok(psx_game_mode_detect(&e, &why), "RECOMPLAUNCHER_MODE=bigpicture: on");
+    e.psx_game_mode = "0";
+    ok(!psx_game_mode_detect(&e, &why), "PSX_GAME_MODE=0 beats RECOMPLAUNCHER_MODE");
+    e.recomplauncher_mode = NULL;
     e.steam_gamepad_ui = "1"; e.psx_game_mode = "0";
     ok(!psx_game_mode_detect(&e, &why), "PSX_GAME_MODE=0 beats detection");
     e.psx_game_mode = "1"; e.steam_gamepad_ui = NULL;

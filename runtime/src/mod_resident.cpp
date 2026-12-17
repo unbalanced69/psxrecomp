@@ -176,6 +176,8 @@ Digest cache_key(const PSXResidentSpec* s, const std::string& fingerprint) {
 std::filesystem::path cache_dir(const char* title) {
     if (const char* p = std::getenv("PSX_RESIDENT_CACHE"))
         if (*p) return std::filesystem::path(p) / title;
+    if (const char* p = std::getenv("RECOMPLAUNCHER_DATA"))
+        if (*p) return std::filesystem::path(p) / "cache" / title / "seamless";
     std::filesystem::path root;
 #ifdef _WIN32
     if (const char* p = std::getenv("LOCALAPPDATA")) root = p;

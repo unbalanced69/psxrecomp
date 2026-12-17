@@ -9,6 +9,7 @@ the game, borderless fullscreen.
 | --- | --- |
 | `--game-mode` / `--no-game-mode` | on / off (wins over everything) |
 | `PSX_GAME_MODE=1` / `=0` | on / off |
+| `RECOMPLAUNCHER_MODE=bigpicture` (set by RecompLauncher) | on |
 | `XDG_CURRENT_DESKTOP` contains `gamescope`, or `GAMESCOPE_WAYLAND_DISPLAY` is set | on (detected) |
 | `SteamGamepadUI=1` | on (detected Steam gamepad session) |
 | none of the above | off: desktop behaviour, unchanged |

@@ -5,7 +5,8 @@
  * with mouse-style controls, and a windowed game sits in a fullscreen
  * compositor anyway. Game Mode boots straight into the game, fullscreen, once
  * the player's disc is set up (the first run still shows the launcher so the
- * disc can be picked). Pure policy; the probes stay in main.cpp. */
+ * disc can be picked). RecompLauncher's Big Picture mode is the same situation
+ * on a desktop. Pure policy; the probes stay in main.cpp. */
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -15,11 +16,13 @@ typedef struct PsxGameModeEnv {
     const char *xdg_current_desktop;/* "gamescope" in a gamescope session */
     const char *gamescope_display;  /* GAMESCOPE_WAYLAND_DISPLAY */
     const char *steam_gamepad_ui;   /* SteamGamepadUI=1: the active Steam gamepad session */
+    const char *recomplauncher_mode;/* RECOMPLAUNCHER_MODE: "bigpicture" or "desktop" */
     int         cli_game_mode;      /* --game-mode: 1, --no-game-mode: 0, else -1 */
 } PsxGameModeEnv;
 
 /* 1 when Game Mode applies. Precedence: the command line, then
- * PSX_GAME_MODE, then detection (gamescope or SteamGamepadUI=1).
+ * PSX_GAME_MODE, then detection (RecompLauncher Big Picture, gamescope or
+ * SteamGamepadUI=1).
  * SteamDeck identifies hardware and also exists in Desktop Mode. */
 int psx_game_mode_detect(const PsxGameModeEnv *env, const char **why);
 

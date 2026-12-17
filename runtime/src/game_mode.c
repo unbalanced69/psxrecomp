@@ -17,6 +17,10 @@ int psx_game_mode_detect(const PsxGameModeEnv *e, const char **why) {
         *why = "PSX_GAME_MODE";
         return on(e->psx_game_mode);
     }
+    if (e->recomplauncher_mode && strcmp(e->recomplauncher_mode, "bigpicture") == 0) {
+        *why = "RecompLauncher Big Picture";
+        return 1;
+    }
     if (e->xdg_current_desktop && strstr(e->xdg_current_desktop, "gamescope")) {
         *why = "gamescope session";
         return 1;

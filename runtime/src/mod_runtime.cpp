@@ -179,6 +179,10 @@ std::map<std::string, bool>& vsync_forced_features() {
 }
 
 std::filesystem::path media_cache_root() {
+    /* A launcher that owns the game's folder keeps every file with it
+     * (RecompLauncher sets this to its {data} folder). */
+    if (const char* data = std::getenv("RECOMPLAUNCHER_DATA"); data && *data)
+        return std::filesystem::path(data) / "cache/psxrecomp/imports";
     std::filesystem::path root;
 #if defined(_WIN32)
     if (const char* local = std::getenv("LOCALAPPDATA")) root = local;
